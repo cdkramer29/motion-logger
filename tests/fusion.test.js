@@ -204,8 +204,10 @@ test("iOS and specific-force raw accelerometers agree", () => {
     const motion = [];
     const dt = 0.02;
     let t = 0;
+    // iOS negates the whole vector: a true +ax push is reported as −ax, and
+    // rest gravity is −g on z. Android reports specific force, +g on z.
     const rawFor = (ax) =>
-      convention === "ios" ? [ax, 0, -G0] : [ax, 0, G0];
+      convention === "ios" ? [-ax, 0, -G0] : [ax, 0, G0];
     for (; t <= 1.2; t += dt) {
       motion.push({ t, raw: rawFor(0), gyro: [0, 0, 0], ori: ORI_FLAT });
     }
@@ -234,7 +236,7 @@ test("raw readings in units of g are scaled to m/s²", () => {
   }
   const t1 = t;
   for (; t <= t1 + 2; t += dt) {
-    motion.push({ t, raw: [axG, 0, -1], gyro: [0, 0, 0], ori: ORI_FLAT });
+    motion.push({ t, raw: [-axG, 0, -1], gyro: [0, 0, 0], ori: ORI_FLAT });
   }
   const track = computeTrack(motion, [], { calibrationSeconds: 1.0 });
   close(track.east[track.east.length - 1], 2, 0.35, "g-scale");

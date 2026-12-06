@@ -31,7 +31,15 @@ Each motion sample stores:
 
 Timestamps are seconds from the start of the log. CSV and JSON downloads are SI (metres, m/s, m/s², degrees) even if the screen is showing imperial units. Share uses the iOS share sheet when the browser allows sharing a file; otherwise the buttons download.
 
-The unit toggle (metric or imperial) and the acceleration toggle (m/s² or ft/s², or g) are saved in `localStorage`. The last 8 sessions are kept in IndexedDB on this phone. Open one to recompute the path, or delete it.
+The unit toggle (metric or imperial) and the acceleration toggle (m/s² or ft/s², or g) are saved in `localStorage`. The gear on the start screen saves the sensor mode and whether to calibrate at the start. The next recording uses those choices, and the session stores them so the results screen can say which mode it was. The last 8 sessions are kept in IndexedDB on this phone. Open one to recompute the path, or delete it.
+
+Sensor modes:
+
+- **Fused (GPS + motion sensors)** is the default. Motion permission and high-accuracy GPS are both requested.
+- **GPS only** does not request motion permission. Position and velocity come from GPS. Acceleration is the change in GPS velocity and is labeled that way.
+- **Motion sensors only** does not start geolocation. The stop-to-stop drift removal still runs when the phone was still at both ends.
+
+**Calibrate at start** is on by default. Turn it off to skip the settle pause and the still window, start logging immediately, and leave accelerometer bias at zero. The results note that calibration was skipped. GPS-only recordings do not calibrate, because they do not use the accelerometer.
 
 ## Simulate without a phone
 
@@ -44,7 +52,7 @@ The unit toggle (metric or imperial) and the acceleration toggle (m/s² or ft/s�
 
 Device axes follow the web platform: +x to the right of the screen, +y toward the top, +z out of the screen. Those axes are rotated into East / North / Up with the standard alpha / beta / gamma matrix (flat on its back, top toward north, is identity).
 
-iOS `DeviceMotionEvent` acceleration is in m/s². `acceleration` is gravity-removed and is what the filter integrates when it is present. `accelerationIncludingGravity` on iOS points with gravity (about −9.8 m/s² on z when the phone is flat, screen up). Android usually reports the opposite specific force. During the still start, the mean of that vector is compared with Up from the orientation. The sign that matches is kept. If the magnitude is near 1 instead of near 9.8, the samples are scaled from g to m/s².
+iOS `DeviceMotionEvent` acceleration is in m/s², but both `acceleration` and `accelerationIncludingGravity` have the opposite sign from the W3C / Android device frame. Flat and screen-up, Android's including-gravity z is about +9.8 (specific force). iOS reports about −9.8, and a push toward the top of the phone is negative y. The still window compares including-gravity with Up from orientation. When that dot product is negative, both channels are multiplied by −1 into the W3C frame and gravity is then removed as a specific force. Integrating the iOS `acceleration` value without that flip mirrors East, North, and Up together, so position, velocity, acceleration, and the 3D path all run backwards and disagree with a northbound GPS track. If the magnitude of including-gravity is near 1 instead of near 9.8, the samples are scaled from g to m/s². The rotation into East / North / Up and the GPS local-frame conversion were already the standard ones; they were not the reversal.
 
 The filter is a Kalman filter on each axis (position and velocity). World acceleration, after the startup bias is removed, is the control input. GPS position is the measurement, with noise at least the reported accuracy and never tighter than 4 m, because browser GPS is optimistic. Speed and heading update velocity when the fix is better than about 20 m. A reported speed near zero is a zero-velocity update. A fix that jumps farther than the phone could have moved is dropped.
 

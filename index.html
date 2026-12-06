@@ -26,13 +26,35 @@
           <p>On-device IMU + GPS</p>
         </div>
       </div>
-      <div class="seg" role="group" aria-label="Units">
-        <button type="button" id="unit-metric" aria-pressed="true">Metric</button>
-        <button type="button" id="unit-imperial" aria-pressed="false">Imperial</button>
+      <div class="top-actions">
+        <button type="button" id="open-settings" class="gear" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path fill="currentColor" d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm8.4-3.1-.9-.5a7.7 7.7 0 0 0 0-1.8l.9-.5a1 1 0 0 0 .4-1.3l-1-1.7a1 1 0 0 0-1.2-.4l-1 .4a7.4 7.4 0 0 0-1.6-.9l-.2-1.1a1 1 0 0 0-1-.8h-2a1 1 0 0 0-1 .8l-.2 1.1a7.4 7.4 0 0 0-1.6.9l-1-.4a1 1 0 0 0-1.2.4l-1 1.7a1 1 0 0 0 .4 1.3l.9.5a7.7 7.7 0 0 0 0 1.8l-.9.5a1 1 0 0 0-.4 1.3l1 1.7a1 1 0 0 0 1.2.4l1-.4a7.4 7.4 0 0 0 1.6.9l.2 1.1a1 1 0 0 0 1 .8h2a1 1 0 0 0 1-.8l.2-1.1a7.4 7.4 0 0 0 1.6-.9l1 .4a1 1 0 0 0 1.2-.4l1-1.7a1 1 0 0 0-.4-1.3Z"/>
+          </svg>
+        </button>
+        <div class="seg" role="group" aria-label="Units">
+          <button type="button" id="unit-metric" aria-pressed="true">Metric</button>
+          <button type="button" id="unit-imperial" aria-pressed="false">Imperial</button>
+        </div>
       </div>
     </header>
 
     <p id="banner" class="banner" hidden></p>
+
+    <section id="view-settings" hidden>
+      <button type="button" id="settings-done" class="btn-text">Done</button>
+      <h2 class="result-title">Settings</h2>
+      <p class="muted">Applied to the next recording and stored with that session.</p>
+      <div class="choices" role="radiogroup" aria-label="Sensor mode">
+        <label class="choice"><input type="radio" name="sensor-mode" value="fused"> Fused (GPS + motion sensors)</label>
+        <label class="choice"><input type="radio" name="sensor-mode" value="gps"> GPS only</label>
+        <label class="choice"><input type="radio" name="sensor-mode" value="motion"> Motion sensors only (accel/gyro)</label>
+      </div>
+      <label class="choice toggle" id="calibrate-row">
+        <input type="checkbox" id="calibrate-toggle"> Calibrate at start
+      </label>
+      <p id="settings-help" class="muted">Hold still after Start so the accelerometer bias can be removed. GPS only skips this, because it does not use the accelerometer.</p>
+    </section>
 
     <section id="view-home">
       <p class="lead">Records acceleration, rotation, orientation, and GPS while this page stays open. Fusion runs on the phone. Nothing is uploaded.</p>
@@ -52,6 +74,7 @@
 
     <section id="view-logging" hidden data-phase="settling">
       <div class="rec-row"><span class="rec-dot" aria-hidden="true"></span><span id="rec-label">Get ready</span></div>
+      <p id="log-mode" class="mode-line">Fused (GPS + motion)</p>
       <div id="phase-card" class="phase-card settling">
         <div class="ring-wrap">
           <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
@@ -81,6 +104,7 @@
       <h2 id="result-title" class="result-title">Session</h2>
       <p id="result-when" class="muted when"></p>
       <p id="result-mode" class="chip">Fused</p>
+      <p id="result-settings" class="muted when"></p>
       <div id="stats" class="grid"></div>
       <p id="result-origin" class="muted origin"></p>
       <ul id="caveats" class="caveats"></ul>
@@ -103,7 +127,7 @@
       </div>
       <div class="card">
         <div class="card-tools">
-          <h3>Acceleration</h3>
+          <h3 id="acc-heading">Acceleration</h3>
           <div class="seg" role="group" aria-label="Acceleration unit">
             <button type="button" id="accel-native" aria-pressed="true">m/s²</button>
             <button type="button" id="accel-g" aria-pressed="false">g</button>

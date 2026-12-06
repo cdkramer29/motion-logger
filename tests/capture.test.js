@@ -112,6 +112,18 @@ test("gps during settle is dropped and later fixes are rebased", () => {
   assert.ok(after.t > CALIBRATION_SECONDS - 0.05);
 });
 
+test("calibration off records the tap instead of discarding it", () => {
+  const recorded = [];
+  const session = new CaptureSession({ calibrate: false, onSample: (s) => recorded.push(s) });
+  session.ingestMotion(still(0.05, 1, "tap"));
+  session.ingestMotion(still(0.2, 0, "next"));
+  assert.equal(session.phase, "logging");
+  assert.equal(session.restarts, 0);
+  assert.equal(recorded.length, 2);
+  assert.equal(recorded[0].mark, "tap");
+  assert.ok(recorded[0].t < SETTLE_SECONDS);
+});
+
 test("gyro above the stationary limit is movement", () => {
   const samples = [];
   for (let i = 0; i < 20; i++) {

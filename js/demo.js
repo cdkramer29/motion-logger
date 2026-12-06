@@ -203,10 +203,16 @@ export function generateDemo(options = {}) {
       gyro: [yawRate + gauss(rng) * nG, gauss(rng) * nG, gauss(rng) * nG],
       ori,
     };
-    if (channels === "both" || channels === "linear") sample.lin = aDev.slice();
+    // iOS reports both acceleration channels negated relative to the W3C
+    // device frame: including-gravity at rest is −g along Up, and a push
+    // toward the top of the phone is −y. Android/specific force is +g along Up.
+    const ios = channels !== "raw-specific" && channels !== "linear";
+    const reported = ios ? aDev.map((v) => -v) : aDev.slice();
+    if (channels === "both" || channels === "linear" || channels === "raw-ios") {
+      if (channels !== "raw-ios") sample.lin = reported.slice();
+    }
     if (channels === "both" || channels === "raw-ios") {
-      // iOS accelerationIncludingGravity ≈ kinematic + gravity vector.
-      sample.raw = add(aDev, mulMatVec(RT, [0, 0, -G0]));
+      sample.raw = reported.map((v, i) => v - G0 * upDev[i]);
     } else if (channels === "raw-specific") {
       sample.raw = add(aDev, upDev.map((c) => c * G0));
     }

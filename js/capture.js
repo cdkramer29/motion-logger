@@ -26,14 +26,15 @@ export class CaptureSession {
     this.maxRestarts = options.maxRestarts ?? MAX_CAL_RESTARTS;
     this.onSample = options.onSample || (() => {});
     this.onGps = options.onGps || (() => {});
-    this.phase = "settling";
+    this.immediate = options.calibrate === false;
+    this.phase = this.immediate ? "logging" : "settling";
+    this.loggingOrigin = this.immediate ? 0 : null;
     this.restarts = 0;
     this.forced = false;
     this.movement = false;
     this.window = [];
     this.gpsWindow = [];
     this.windowOrigin = null;
-    this.loggingOrigin = null;
     this.discarded = 0;
     this.now = 0;
   }
@@ -69,6 +70,10 @@ export class CaptureSession {
   }
 
   advance(t) {
+    if (this.immediate) {
+      if (Number.isFinite(t)) this.now = Math.max(this.now, t);
+      return this.status();
+    }
     if (!Number.isFinite(t)) return this.status();
     this.now = Math.max(this.now, t);
     this.openSettle();
@@ -86,6 +91,11 @@ export class CaptureSession {
 
   ingestMotion(sample) {
     if (!sample || !Number.isFinite(sample.t)) return this.status();
+    if (this.immediate) {
+      this.now = Math.max(this.now, sample.t);
+      this.emitMotion(sample);
+      return this.status();
+    }
     this.now = Math.max(this.now, sample.t);
     this.openSettle();
     if (this.phase === "settling" || sample.t < this.settleSeconds) {
@@ -120,6 +130,11 @@ export class CaptureSession {
 
   ingestGps(fix) {
     if (!fix || !Number.isFinite(fix.t)) return this.status();
+    if (this.immediate) {
+      this.now = Math.max(this.now, fix.t);
+      this.emitGps(fix);
+      return this.status();
+    }
     this.now = Math.max(this.now, fix.t);
     this.openSettle();
     if (this.phase === "calibrating" && this.windowOrigin != null && fix.t >= this.windowOrigin + this.calibrationSeconds - 1e-9) {

@@ -6,14 +6,17 @@
  *   WebViews sometimes report g; the magnitude of accelerationIncludingGravity
  *   is checked and scaled when it sits near 1 instead of near 9.8.
  * - Device axes: +x right, +y toward the top of the screen, +z out of the screen.
- * - iOS `accelerationIncludingGravity` follows the gravity vector (about
- *   −9.8 m/s² on z when the phone is flat, screen up). Android Chrome usually
- *   reports the opposite specific force (+9.8 on z). The still start of a
- *   recording picks the sign by comparing that vector with Up from orientation.
- * - iOS `acceleration` (user acceleration) is gravity-removed and is used when
- *   it is present. `webkitCompassHeading` is degrees clockwise from magnetic
- *   north; W3C alpha is degrees counter-clockwise from north. Callers should
- *   pass alpha already converted: (360 - webkitCompassHeading) mod 360.
+ * - iOS Safari reports BOTH `acceleration` and `accelerationIncludingGravity`
+ *   with the opposite sign from the W3C / Android device frame. Flat, screen
+ *   up, Android's including-gravity z is about +9.8 (specific force). iOS is
+ *   about −9.8, and a push toward the top of the phone is reported as −y
+ *   rather than +y. The still window compares including-gravity with Up from
+ *   orientation. When that dot product is negative, both channels are multiplied
+ *   by −1 into the W3C frame and gravity is then removed as a specific force.
+ *   Using `acceleration` raw, without that flip, mirrors every world axis.
+ * - `webkitCompassHeading` is degrees clockwise from magnetic north. W3C alpha
+ *   is degrees counter-clockwise from north. Callers should pass
+ *   (360 - webkitCompassHeading) mod 360.
  * - Orientation is the platform attitude (alpha, beta, gamma). Gyro is logged
  *   and used as a quality signal; it is not integrated. iOS already fuses
  *   gyro + accel + magnetometer into those angles.
@@ -281,12 +284,12 @@ function orientationOf(sample) {
  * `convention` is 'gravity' (iOS: raw includes the gravity vector) or
  * 'specific' (raw is specific force, +g when the axis points up).
  */
-export function kinematicDevice(sample, R, convention, g = G0) {
+export function kinematicDevice(sample, R, convention, g = G0, frameSign = 1) {
   const up = mulMatVec(transpose(R), [0, 0, 1]);
-  if (sample.lin) return sample.lin.slice();
+  const sign = frameSign === -1 ? -1 : 1;
+  if (sample.lin) return scale(sample.lin, sign);
   if (!sample.raw) return null;
-  if (convention === "specific") return sub(sample.raw, scale(up, g));
-  return add(sample.raw, scale(up, g));
+  return sub(scale(sample.raw, sign), scale(up, g));
 }
 
 /**
@@ -310,17 +313,24 @@ function measureStill(samples, g) {
   const upMean = mean(ups.length ? ups : [[0, 0, 1]]);
   let convention = "gravity";
   let guessed = true;
+  let signKnown = false;
   if (raws.length) {
     const rawMean = mean(raws);
     const alignment = dot(rawMean, upMean);
     if (alignment <= -3) {
       convention = "gravity";
       guessed = false;
+      signKnown = true;
     } else if (alignment >= 3) {
       convention = "specific";
       guessed = false;
+      signKnown = true;
     }
   }
+  // Confirmed iOS (including-gravity points with gravity) means the linear
+  // channel is negated too. A mere default of 'gravity' with no raw vector
+  // must not flip a W3C linear acceleration.
+  const frameSign = signKnown && convention === "gravity" ? -1 : 1;
   let linIncludesGravity = false;
   if (lins.length) {
     const linMag = norm(mean(lins));
@@ -332,7 +342,7 @@ function measureStill(samples, g) {
   for (const s of samples) {
     const R = orientationOf(s);
     const src = linIncludesGravity ? { ...s, lin: null } : s;
-    const k = kinematicDevice(src, R, convention, g);
+    const k = kinematicDevice(src, R, convention, g, frameSign);
     if (k) kinSamples.push(k);
   }
   const gyroMean = gyros.length ? gyros.reduce((a, b) => a + b, 0) / gyros.length : 0;
@@ -365,6 +375,8 @@ function measureStill(samples, g) {
     bias,
     convention,
     guessed: guessed || oriCount < samples.length * 0.5,
+    signKnown,
+    frameSign,
     linIncludesGravity,
     oriCount,
     sampleCount: samples.length,
@@ -372,18 +384,23 @@ function measureStill(samples, g) {
 }
 
 function calibrate(samples, seconds, g) {
+  const t0 = samples[0].t;
+  const signProbe = samples.filter((s) => s.t <= t0 + Math.max(seconds, 1.5));
+  const probed = measureStill(signProbe.length ? signProbe : samples.slice(0, 8), g);
   if (!(seconds > 0)) {
     return {
       bias: [0, 0, 0],
-      convention: "gravity",
-      guessed: false,
+      convention: probed.convention,
+      guessed: probed.guessed,
+      signKnown: probed.signKnown,
+      frameSign: probed.frameSign,
       stationary: false,
       seconds: 0,
-      linIncludesGravity: false,
-      oriCount: 0,
+      linIncludesGravity: probed.linIncludesGravity,
+      oriCount: probed.oriCount,
+      skipped: true,
     };
   }
-  const t0 = samples[0].t;
   const window = samples.filter((s) => s.t <= t0 + seconds);
   const used = window.length >= 5 ? window : samples.slice(0, Math.min(samples.length, 8));
   const measured = measureStill(used, g);
@@ -391,10 +408,13 @@ function calibrate(samples, seconds, g) {
     bias: measured.bias,
     convention: measured.convention,
     guessed: measured.guessed,
+    signKnown: measured.signKnown,
+    frameSign: measured.frameSign,
     stationary: measured.stationary,
     seconds: used.length ? used[used.length - 1].t - used[0].t : 0,
     linIncludesGravity: measured.linIncludesGravity,
     oriCount: measured.oriCount,
+    skipped: false,
   };
 }
 
@@ -443,7 +463,7 @@ function quietAtEnd(samples, cal, g) {
     const age = tEnd - s.t;
     const R = orientationOf(s);
     const src = cal.linIncludesGravity ? { ...s, lin: null } : s;
-    const k = kinematicDevice(src, R, cal.convention, g);
+    const k = kinematicDevice(src, R, cal.convention, g, cal.frameSign || 1);
     if (!k) continue;
     const a = sub(k, cal.bias);
     const rec = { t: s.t, a: mulMatVec(R, a), gyro: s.gyro ? norm(s.gyro) : 0 };
@@ -540,9 +560,105 @@ function emptyTrack() {
  * @param {Array} gps samples with t, lat, lon, alt, speed, heading, accuracy, altitudeAccuracy
  * @param {object} [options]
  */
+function computeGpsTrack(gps) {
+  const fixes = (gps || [])
+    .filter((p) => finite(p.t) && finite(p.lat) && finite(p.lon))
+    .map((p) => ({ ...p }))
+    .sort((a, b) => a.t - b.t);
+  if (fixes.length < 2) {
+    return {
+      ...emptyTrack(),
+      mode: "gps",
+      sensorMode: "gps",
+      caveats: ["GPS only needs at least two fixes before it can draw a path."],
+      calibration: null,
+      calibrationSkipped: false,
+      origin: null,
+      gpsUsed: fixes.length,
+      gpsRejected: 0,
+      gaps: 0,
+      spikes: 0,
+      detrended: null,
+      horizontalSigma: NaN,
+      summary: summarizeEmpty(),
+    };
+  }
+  const origin = {
+    lat: fixes[0].lat,
+    lon: fixes[0].lon,
+    alt: finite(fixes[0].alt) ? fixes[0].alt : 0,
+  };
+  const t0 = fixes[0].t;
+  const out = emptyTrack();
+  for (const fix of fixes) {
+    const enu = latLonAltToEnu(fix.lat, fix.lon, finite(fix.alt) ? fix.alt : origin.alt, origin);
+    out.t.push(fix.t - t0);
+    out.east.push(enu[0]);
+    out.north.push(enu[1]);
+    out.up.push(enu[2]);
+    if (finite(fix.speed) && finite(fix.heading)) {
+      const h = (fix.heading * Math.PI) / 180;
+      out.ve.push(fix.speed * Math.sin(h));
+      out.vn.push(fix.speed * Math.cos(h));
+    } else {
+      out.ve.push(NaN);
+      out.vn.push(NaN);
+    }
+    out.vu.push(NaN);
+    out.specificG.push(NaN);
+  }
+  for (let i = 0; i < out.t.length; i++) {
+    if (!finite(out.ve[i]) || !finite(out.vn[i])) {
+      if (i === 0) {
+        out.ve[i] = 0;
+        out.vn[i] = 0;
+        out.vu[i] = 0;
+      } else {
+        const dt = out.t[i] - out.t[i - 1] || 1e-3;
+        out.ve[i] = (out.east[i] - out.east[i - 1]) / dt;
+        out.vn[i] = (out.north[i] - out.north[i - 1]) / dt;
+        out.vu[i] = (out.up[i] - out.up[i - 1]) / dt;
+      }
+    } else {
+      const dt = i === 0 ? 1 : out.t[i] - out.t[i - 1] || 1e-3;
+      out.vu[i] = i === 0 ? 0 : (out.up[i] - out.up[i - 1]) / dt;
+    }
+  }
+  out.ae.push(0);
+  out.an.push(0);
+  out.au.push(0);
+  for (let i = 1; i < out.t.length; i++) {
+    const dt = out.t[i] - out.t[i - 1] || 1e-3;
+    out.ae.push((out.ve[i] - out.ve[i - 1]) / dt);
+    out.an.push((out.vn[i] - out.vn[i - 1]) / dt);
+    out.au.push((out.vu[i] - out.vu[i - 1]) / dt);
+  }
+  const accuracies = fixes.map((f) => f.accuracy).filter((a) => finite(a));
+  return {
+    ...out,
+    mode: "gps",
+    sensorMode: "gps",
+    caveats: [
+      "GPS only. Position and velocity come from satellite fixes. Acceleration is the change in that GPS velocity, not the accelerometer, and it is much noisier.",
+    ],
+    calibration: null,
+    calibrationSkipped: false,
+    origin,
+    gpsUsed: fixes.length,
+    gpsRejected: 0,
+    gaps: 0,
+    spikes: 0,
+    detrended: null,
+    horizontalSigma: accuracies.length ? median(accuracies) : NaN,
+    summary: summarize(out, { gpsUsed: fixes.length, gpsCount: fixes.length, imuCount: 0 }),
+  };
+}
+
 export function computeTrack(motion, gps = [], options = {}) {
+  const sensorMode = options.sensorMode || "fused";
+  if (sensorMode === "gps") return computeGpsTrack(gps, options);
   const gapSeconds = options.gapSeconds ?? 0.25;
-  const calibrationSeconds = options.calibrationSeconds ?? CALIBRATION_SECONDS;
+  const calibrationSeconds = options.calibrationSkipped ? 0 : (options.calibrationSeconds ?? CALIBRATION_SECONDS);
   const g = options.g ?? G0;
   const samples = (motion || []).map(normalizeSample).filter((s) => finite(s.t));
   samples.sort((a, b) => a.t - b.t);
@@ -567,10 +683,12 @@ export function computeTrack(motion, gps = [], options = {}) {
   applyScale(samples, sensorScale);
   const cal = calibrate(samples, calibrationSeconds, g);
 
-  const gpsList = (gps || [])
-    .filter((p) => finite(p.t) && finite(p.lat) && finite(p.lon))
-    .map((p) => ({ ...p }))
-    .sort((a, b) => a.t - b.t);
+  const gpsList = sensorMode === "motion"
+    ? []
+    : (gps || [])
+        .filter((p) => finite(p.t) && finite(p.lat) && finite(p.lon))
+        .map((p) => ({ ...p }))
+        .sort((a, b) => a.t - b.t);
 
   const events = [
     ...samples.map((s) => ({ kind: "m", t: s.t, s })),
@@ -631,7 +749,7 @@ export function computeTrack(motion, gps = [], options = {}) {
       }
       const R = orientationOf(s);
       const src = cal.linIncludesGravity ? { ...s, lin: null } : s;
-      const kin = kinematicDevice(src, R, cal.convention, g);
+      const kin = kinematicDevice(src, R, cal.convention, g, cal.frameSign || 1);
       let aW = [0, 0, 0];
       if (kin) {
         const aD = sub(kin, cal.bias);
@@ -760,7 +878,9 @@ export function computeTrack(motion, gps = [], options = {}) {
       "No orientation was recorded, so acceleration stayed in the phone's own axes instead of East / North / Up.",
     );
   }
-  if (!cal.stationary) {
+  if (cal.skipped) {
+    caveats.push("Calibration was turned off, so accelerometer bias was left at zero.");
+  } else if (!cal.stationary) {
     caveats.push(
       "The phone was moving when logging started, so accelerometer bias was not estimated. Drift will be worse.",
     );
@@ -773,7 +893,11 @@ export function computeTrack(motion, gps = [], options = {}) {
   if (sensorScale !== 1) {
     caveats.push("Acceleration values looked like they were in g and were scaled to m/s².");
   }
-  if (mode === "imu-only") {
+  if (sensorMode === "motion") {
+    caveats.push(
+      "Motion sensors only. GPS was not fused. If the phone was still at the start and after a real stop, a constant drift is removed; otherwise position is plain double-integrated acceleration.",
+    );
+  } else if (mode === "imu-only") {
     if (gpsUsed === 1) {
       caveats.push(
         "Only one GPS fix arrived. It set the local origin and did not correct drift. Position is double-integrated acceleration.",
@@ -830,12 +954,16 @@ export function computeTrack(motion, gps = [], options = {}) {
     ...out,
     mode,
     caveats,
+    sensorMode: options.sensorMode || "fused",
+    calibrationSkipped: !!cal.skipped,
     calibration: {
       bias: cal.bias,
       convention: cal.convention,
       stationary: cal.stationary,
       sensorScale,
       guessed: cal.guessed,
+      frameSign: cal.frameSign || 1,
+      signKnown: !!cal.signKnown,
     },
     origin,
     gpsUsed,

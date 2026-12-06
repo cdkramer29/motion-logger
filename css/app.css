@@ -65,6 +65,44 @@ button:focus-visible {
   margin-bottom: 14px;
 }
 
+.top-actions { display: flex; align-items: center; gap: 8px; }
+
+.gear {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--elev);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.choices { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--elev);
+  font-weight: 650;
+}
+
+.choice:has(input:checked) { border-color: var(--green); }
+.choice input { width: 18px; height: 18px; accent-color: var(--green); }
+.choice.toggle { margin-top: 8px; }
+
+.mode-line {
+  margin: 0 0 8px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
 .brand {
   display: flex;
   gap: 10px;
@@ -81,9 +119,12 @@ button:focus-visible {
 
 .brand h1 {
   margin: 0;
-  font-size: 1.05rem;
-  letter-spacing: -0.02em;
+  font-size: 1rem;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
 }
+
+.brand p { white-space: nowrap; }
 
 .brand p, .lead, .muted, .foot, .readout, .warn, .card p {
   color: var(--muted);
@@ -108,8 +149,8 @@ button:focus-visible {
   background: transparent;
   color: var(--muted);
   border-radius: 999px;
-  padding: 6px 10px;
-  font-size: 0.78rem;
+  padding: 6px 8px;
+  font-size: 0.75rem;
   font-weight: 650;
 }
 
