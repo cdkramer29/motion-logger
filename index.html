@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c1016">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="On-device motion logger for iPhone. Records accelerometer, gyroscope, orientation, and GPS.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Motion">
+  <title>Motion Logger</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="icon" href="./icon-192.png" type="image/png">
+  <link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <img src="./apple-touch-icon.png" width="40" height="40" alt="">
+        <div>
+          <h1>Motion Logger</h1>
+          <p>On-device IMU + GPS</p>
+        </div>
+      </div>
+      <div class="seg" role="group" aria-label="Units">
+        <button type="button" id="unit-metric" aria-pressed="true">Metric</button>
+        <button type="button" id="unit-imperial" aria-pressed="false">Imperial</button>
+      </div>
+    </header>
+
+    <p id="banner" class="banner" hidden></p>
+
+    <section id="view-home">
+      <p class="lead">Records acceleration, rotation, orientation, and GPS while this page stays open. Fusion runs on the phone. Nothing is uploaded.</p>
+      <button type="button" id="start" class="btn-go">Start</button>
+      <button type="button" id="simulate" class="btn-secondary">Simulate a walk</button>
+      <h2>Recent</h2>
+      <ul id="history" class="history"></ul>
+      <details class="details">
+        <summary>Install on iPhone</summary>
+        <p>Open this page in Safari, tap Share, then Add to Home Screen. Launch it from the icon so it runs full screen. The motion permission prompt only appears from a tap, and iOS is most reliable when the app was opened from the Home Screen.</p>
+      </details>
+      <details class="details">
+        <summary>Accuracy</summary>
+        <p>Hold still for a second after Start so the accelerometer bias can be estimated, and hold still again before Stop when you are indoors. Double-integrated acceleration drifts: a leftover bias of 0.02 m/s² is about 10 m of error after 30 seconds. Phone GPS is often only good to several meters, so motion smaller than that is mostly the IMU and is not survey-grade. The screen has to stay on — iOS suspends this page in the background.</p>
+      </details>
+    </section>
+
+    <section id="view-logging" hidden>
+      <div class="rec-row"><span class="rec-dot" aria-hidden="true"></span><span id="rec-label">Recording</span></div>
+      <p id="elapsed" class="elapsed">00:00.0</p>
+      <p class="warn">Keep this app open and the screen on. iOS stops the sensors if you leave or the screen locks. There is no background mode.</p>
+      <div class="grid">
+        <article><strong id="live-rate">—</strong><span>Sample rate</span></article>
+        <article><strong id="live-gps">Searching</strong><span>GPS</span></article>
+        <article><strong id="live-accel">—</strong><span id="live-accel-label">Acceleration</span></article>
+        <article><strong id="live-wake">—</strong><span>Wake lock</span></article>
+      </div>
+      <p id="live-meta" class="mono"></p>
+      <p id="live-vec" class="mono"></p>
+      <button type="button" id="stop" class="btn-stop">Stop</button>
+    </section>
+
+    <section id="view-results" hidden>
+      <button type="button" id="back" class="btn-text">Sessions</button>
+      <h2 id="result-title" class="result-title">Session</h2>
+      <p id="result-when" class="muted when"></p>
+      <p id="result-mode" class="chip">Fused</p>
+      <div id="stats" class="grid"></div>
+      <p id="result-origin" class="muted origin"></p>
+      <ul id="caveats" class="caveats"></ul>
+
+      <div class="card">
+        <div class="card-h">
+          <h3>Position</h3>
+          <p id="legend-pos" class="legend"></p>
+        </div>
+        <canvas id="chart-pos" class="chart" aria-label="East, North, and Up position versus time"></canvas>
+        <p id="readout-pos" class="readout">Drag across the chart to read a sample.</p>
+      </div>
+      <div class="card">
+        <div class="card-h">
+          <h3>Velocity</h3>
+          <p id="legend-vel" class="legend"></p>
+        </div>
+        <canvas id="chart-vel" class="chart" aria-label="East, North, and Up velocity versus time"></canvas>
+        <p id="readout-vel" class="readout">Drag across the chart to read a sample.</p>
+      </div>
+      <div class="card">
+        <div class="card-tools">
+          <h3>Acceleration</h3>
+          <div class="seg" role="group" aria-label="Acceleration unit">
+            <button type="button" id="accel-native" aria-pressed="true">m/s²</button>
+            <button type="button" id="accel-g" aria-pressed="false">g</button>
+          </div>
+        </div>
+        <p id="legend-acc" class="legend"></p>
+        <canvas id="chart-acc" class="chart" aria-label="East, North, and Up acceleration versus time"></canvas>
+        <p id="readout-acc" class="readout">Drag across the chart to read a sample.</p>
+      </div>
+      <div class="card" id="plot-card">
+        <div class="card-h">
+          <h3>Path</h3>
+          <button type="button" id="plot-reset" class="btn-text">Reset view</button>
+        </div>
+        <canvas id="plot" class="plot" aria-label="Interactive 3D path. Drag to rotate, pinch or scroll to zoom."></canvas>
+        <p class="hint muted">Drag to rotate. Pinch or scroll to zoom. Blue is the start, amber is the end. The flat line is the path dropped onto the ground.</p>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="export-csv" class="btn-small">CSV</button>
+        <button type="button" id="export-json" class="btn-small">JSON</button>
+        <button type="button" id="export-share" class="btn-small">Share</button>
+        <button type="button" id="delete-session" class="btn-small btn-danger">Delete</button>
+      </div>
+    </section>
+
+    <p class="foot">Logs stay in this browser. Nothing is uploaded.</p>
+  </div>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
