@@ -36,6 +36,12 @@ await page.setUserAgent(
 
 await page.goto(`${base}/`, { waitUntil: "networkidle0" });
 await page.waitForSelector("#start");
+await page.click("#open-settings");
+await page.waitForSelector("#view-settings:not([hidden])");
+await page.waitForFunction(() => document.querySelector('input[name="sensor-mode"][value="fused"]').checked);
+await page.screenshot({ path: `${outDir}/settings_panel.png` });
+await page.click("#settings-done");
+await page.waitForSelector("#view-home:not([hidden])");
 const homeText = await page.$eval("h1", (el) => el.textContent);
 if (!homeText.includes("Motion")) throw new Error(`unexpected title ${homeText}`);
 

@@ -1,6 +1,7 @@
 import { alphaFromCompassHeading, computeTrack, G0, MAX_CAL_RESTARTS, SETTLE_SECONDS, CALIBRATION_SECONDS } from "./fusion.js";
 import { CaptureSession } from "./capture.js";
 import { generateDemo } from "./demo.js";
+import { describeSettings, loadSettings, normalizeSettings, saveSettings } from "./settings.js";
 import {
   convert,
   formatDistance,
@@ -60,7 +61,18 @@ function show(view) {
   $("view-home").hidden = view !== "home";
   $("view-logging").hidden = view !== "logging";
   $("view-results").hidden = view !== "results";
+  $("view-settings").hidden = view !== "settings";
   if (view === "home") void renderHistory();
+}
+
+function fusionOptions(settings) {
+  const s = normalizeSettings(settings);
+  const calibrate = s.calibrate && s.sensorMode !== "gps";
+  return {
+    sensorMode: s.sensorMode,
+    calibrationSkipped: !calibrate && s.sensorMode !== "gps",
+    ...(calibrate ? {} : { calibrationSeconds: 0 }),
+  };
 }
 
 function applyUnitButtons() {
@@ -189,7 +201,8 @@ function paintPhase(rec) {
   if (!capture) return;
   if (capture.phase === "logging" && !rec.sawLogging) {
     rec.sawLogging = true;
-    rec.confirmUntil = performance.now() + 700;
+    const armed = rec.settings && rec.settings.calibrate && rec.settings.sensorMode !== "gps";
+    if (armed) rec.confirmUntil = performance.now() + 700;
   }
   const confirming = rec.sawLogging && performance.now() < rec.confirmUntil;
   const st = capture.status();
@@ -243,6 +256,8 @@ function paintLogging() {
   paintPhase(r);
   const elapsed = elapsedNow();
   $("elapsed").textContent = formatDuration(elapsed);
+  const described = describeSettings(r.settings);
+  if ($("log-mode")) $("log-mode").textContent = described;
   $("live-rate").textContent = r.t.length < 2 ? "—" : `${sampleRate()} Hz`;
   const gps = r.latestGps;
   if (r.geoError && !gps) {
@@ -280,7 +295,9 @@ function paintLogging() {
   else $("live-meta").textContent = `${r.t.length} motion samples · ${r.gps.length} GPS fixes`;
   maybeWarnNoSamples(r);
   if (!vec) {
-    $("live-vec").textContent = "Waiting for motion samples";
+    $("live-vec").textContent = r.settings?.sensorMode === "gps"
+      ? "Acceleration is computed from GPS speed after Stop"
+      : "Waiting for motion samples";
     return;
   }
   const parts = ["x", "y", "z"].map((name, i) => {
@@ -327,7 +344,9 @@ async function finishRecording(discard) {
   stopSensors();
   state.rec = null;
   const stillArming = rec.capture && rec.capture.phase !== "logging";
-  if (discard || stillArming || rec.t.length < 5) {
+  const gpsOnly = rec.settings?.sensorMode === "gps";
+  const enough = gpsOnly ? rec.gps.length >= 2 : rec.t.length >= 5;
+  if (discard || stillArming || !enough) {
     show("home");
     return;
   }
@@ -336,7 +355,7 @@ async function finishRecording(discard) {
   const inputs = sessionToInputs(session);
   let track;
   try {
-    track = computeTrack(inputs.motion, inputs.gps);
+    track = computeTrack(inputs.motion, inputs.gps, fusionOptions(session.settings));
   } catch (err) {
     setBanner(`Could not fuse this recording (${err.message || err}). The raw samples are still saved.`);
     track = computeTrack([], []);
@@ -360,15 +379,18 @@ function maybeWarnNoSamples(rec) {
   setBanner("No motion samples yet. This browser may not expose the sensors. On iPhone, use the Home Screen app, or run Simulate a walk.", "info");
 }
 
-function beginLogging(source) {
+function beginLogging(source, settings) {
   state.rec = newRecording(source);
   const rec = state.rec;
+  rec.settings = normalizeSettings(settings);
   rec.tapPerf = performance.now();
   rec.confirmUntil = 0;
   rec.sawLogging = false;
   rec.warned = false;
   state.latestOri = null;
+  const calibrate = rec.settings.calibrate && rec.settings.sensorMode !== "gps";
   rec.capture = new CaptureSession({
+    calibrate,
     onSample: (sample) => {
       if (state.rec !== rec) return;
       pushMotionSample(sample);
@@ -469,22 +491,28 @@ function onMotion(event) {
 async function onStart() {
   if (state.rec) return;
   setBanner("");
+  const settings = loadSettings();
+  const useMotion = settings.sensorMode !== "gps";
+  const useGps = settings.sensorMode !== "motion";
   const asks = [];
-  try {
-    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
-      asks.push(DeviceMotionEvent.requestPermission());
+  if (useMotion) {
+    try {
+      if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+        asks.push(DeviceMotionEvent.requestPermission());
+      }
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+        asks.push(DeviceOrientationEvent.requestPermission());
+      }
+    } catch {
+      setBanner("Motion permission has to be requested from a tap in the Home Screen app. Open the icon and tap Start again.");
+      return;
     }
-    if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-      asks.push(DeviceOrientationEvent.requestPermission());
-    }
-  } catch {
-    setBanner("Motion permission has to be requested from a tap in the Home Screen app. Open the icon and tap Start again.");
-    return;
   }
-  beginLogging("device");
-  startGeo();
+  beginLogging("device", settings);
+  if (useGps) startGeo();
   void startWake();
   const token = state.rec;
+  if (!useMotion) return;
   try {
     const perms = await Promise.all(asks);
     if (state.rec !== token) return;
@@ -505,13 +533,16 @@ async function onStart() {
   state.rec.listening = true;
 }
 
-function recordingFromDemo(demo, startedAt) {
+function recordingFromDemo(demo, startedAt, settings) {
   const rec = newRecording("demo");
+  rec.settings = normalizeSettings(settings);
   rec.startedAt = startedAt;
   rec.endedAt = startedAt + Math.round(demo.duration * 1000);
   rec.label = demo.label;
-  for (const sample of demo.motion) pushOnto(rec, sample);
-  rec.gps = demo.gps.map((g) => ({ ...g }));
+  if (rec.settings.sensorMode !== "gps") {
+    for (const sample of demo.motion) pushOnto(rec, sample);
+  }
+  rec.gps = rec.settings.sensorMode === "motion" ? [] : demo.gps.map((g) => ({ ...g }));
   return rec;
 }
 
@@ -525,12 +556,13 @@ function pushOnto(rec, sample) {
 async function runDemo(immediate) {
   if (state.rec) return;
   setBanner("");
+  const settings = loadSettings();
   const demo = generateDemo({ noise: 0.65, seed: 11, gpsSigma: 1.7, gpsAccuracy: 5 });
   if (immediate) {
     const startedAt = Date.now() - Math.round(demo.duration * 1000);
-    const rec = recordingFromDemo(demo, startedAt);
+    const rec = recordingFromDemo(demo, startedAt, settings);
     const session = packRecording(rec);
-    const track = computeTrack(demo.motion, demo.gps);
+    const track = computeTrack(sessionToInputs(session).motion, session.gps, fusionOptions(settings));
     session.preview = previewFrom(track);
     try {
       await putSession(session);
@@ -540,8 +572,28 @@ async function runDemo(immediate) {
     showResults(session, track);
     return;
   }
-  beginLogging("demo");
+  const phased = settings.sensorMode !== "gps" && settings.calibrate;
+  if (!phased) {
+    beginLogging("demo", { ...settings, calibrate: false });
+    const token = state.rec;
+    const useMotion = settings.sensorMode !== "gps";
+    const useGps = settings.sensorMode !== "motion";
+    if (useMotion) {
+      for (const sample of demo.motion) token.capture.ingestMotion(sample);
+    }
+    if (useGps) {
+      for (const fix of demo.gps) {
+        token.latestGps = fix;
+        token.capture.ingestGps(fix);
+      }
+    }
+    token.simElapsed = token.t.length ? token.t[token.t.length - 1] : demo.duration;
+    void finishRecording(false);
+    return;
+  }
+  beginLogging("demo", settings);
   const token = state.rec;
+  const useGps = settings.sensorMode !== "motion";
   token.startedAt = Date.now() - Math.round(demo.duration * 1000);
   let i = 0;
   let g = 0;
@@ -559,7 +611,7 @@ async function runDemo(immediate) {
         token.capture.ingestMotion({ ...demo.motion[i], t: capT });
         i++;
       }
-      while (g < demo.gps.length) {
+      while (useGps && g < demo.gps.length) {
         const capT = SETTLE_SECONDS + demo.gps[g].t;
         if (capT > wall + 1e-9) break;
         token.latestGps = demo.gps[g];
@@ -579,13 +631,13 @@ async function runDemo(immediate) {
       token.capture.ingestMotion({ ...demo.motion[i], t: SETTLE_SECONDS + demo.motion[i].t });
       i++;
     }
-    while (g < demo.gps.length && demo.gps[g].t <= sim + 1e-9) {
+    while (useGps && g < demo.gps.length && demo.gps[g].t <= sim + 1e-9) {
       token.latestGps = demo.gps[g];
       token.capture.ingestGps({ ...demo.gps[g], t: SETTLE_SECONDS + demo.gps[g].t });
       g++;
     }
     token.simElapsed = token.t.length ? token.t[token.t.length - 1] : 0;
-    if (i >= demo.motion.length && g >= demo.gps.length) {
+    if (i >= demo.motion.length && (!useGps || g >= demo.gps.length)) {
       void finishRecording(false);
       return;
     }
@@ -671,8 +723,10 @@ function renderResults() {
     minute: "2-digit",
   })} · ${formatDuration(s.duration)}`;
   const chip = $("result-mode");
-  chip.textContent = modeLabel(track.mode);
-  chip.className = track.mode === "fused" ? "chip" : track.mode === "gps-weak" ? "chip weak" : "chip imu";
+  chip.textContent = track.sensorMode === "gps" ? "GPS only" : track.sensorMode === "motion" ? "Motion only" : modeLabel(track.mode);
+  chip.className = track.sensorMode === "gps" || track.mode === "gps-weak" ? "chip weak" : track.mode === "fused" ? "chip" : "chip imu";
+  $("result-settings").textContent = describeSettings(session.settings);
+  $("acc-heading").textContent = track.sensorMode === "gps" ? "Acceleration (from GPS)" : "Acceleration";
 
   const sigma = finite(track.horizontalSigma) ? fmtDist(track.horizontalSigma) : "—";
   const stats = $("stats");
@@ -803,7 +857,7 @@ async function openSession(id) {
     return;
   }
   const inputs = sessionToInputs(session);
-  const track = computeTrack(inputs.motion, inputs.gps);
+  const track = computeTrack(inputs.motion, inputs.gps, fusionOptions(session.settings));
   showResults(session, track);
 }
 
@@ -857,6 +911,46 @@ $("unit-metric").addEventListener("click", () => setSystem("metric"));
 $("unit-imperial").addEventListener("click", () => setSystem("imperial"));
 $("accel-native").addEventListener("click", () => setAccel("native"));
 $("accel-g").addEventListener("click", () => setAccel("g"));
+function syncSettingsForm() {
+  const settings = loadSettings();
+  for (const input of document.querySelectorAll('input[name="sensor-mode"]')) {
+    input.checked = input.value === settings.sensorMode;
+  }
+  $("calibrate-toggle").checked = settings.sensorMode === "gps" ? false : settings.calibrate;
+  $("calibrate-toggle").disabled = settings.sensorMode === "gps";
+  $("settings-help").textContent = settings.sensorMode === "gps"
+    ? "GPS only does not use the accelerometer, so there is no still calibration. Acceleration on the results screen is the change in GPS velocity."
+    : settings.calibrate
+      ? "After Start the app discards about a second so the tap is not recorded, then holds still for 1.5 s to estimate accelerometer bias."
+      : "Logging starts immediately with zero accelerometer bias. The results will say calibration was off.";
+}
+
+function readSettingsForm() {
+  const picked = document.querySelector('input[name="sensor-mode"]:checked');
+  const prev = loadSettings();
+  const sensorMode = picked ? picked.value : "fused";
+  const calibrate = sensorMode === "gps" ? prev.calibrate : $("calibrate-toggle").checked;
+  return saveSettings({ sensorMode, calibrate });
+}
+
+$("open-settings").addEventListener("click", () => {
+  syncSettingsForm();
+  show("settings");
+});
+$("settings-done").addEventListener("click", () => {
+  readSettingsForm();
+  show("home");
+});
+for (const input of document.querySelectorAll('input[name="sensor-mode"]')) {
+  input.addEventListener("change", () => {
+    readSettingsForm();
+    syncSettingsForm();
+  });
+}
+$("calibrate-toggle").addEventListener("change", () => {
+  readSettingsForm();
+  syncSettingsForm();
+});
 $("start").addEventListener("click", () => void onStart());
 $("simulate").addEventListener("click", () => void runDemo(false));
 $("stop").addEventListener("click", () => void finishRecording(false));

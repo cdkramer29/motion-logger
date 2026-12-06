@@ -1,5 +1,5 @@
 /* Offline shell for the static GitHub Pages site. Paths are relative to this file. */
-const CACHE = "motion-logger-v2";
+const CACHE = "motion-logger-v3";
 const ASSETS = [
   "./",
   "./index.html",
@@ -8,6 +8,7 @@ const ASSETS = [
   "./js/app.js",
   "./js/fusion.js",
   "./js/capture.js",
+  "./js/settings.js",
   "./js/units.js",
   "./js/demo.js",
   "./js/storage.js",
