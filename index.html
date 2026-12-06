@@ -46,13 +46,24 @@
       </details>
       <details class="details">
         <summary>Accuracy</summary>
-        <p>Hold still for a second after Start so the accelerometer bias can be estimated, and hold still again before Stop when you are indoors. Double-integrated acceleration drifts: a leftover bias of 0.02 m/s² is about 10 m of error after 30 seconds. Phone GPS is often only good to several meters, so motion smaller than that is mostly the IMU and is not survey-grade. The screen has to stay on — iOS suspends this page in the background.</p>
+        <p>After Start there is a short pause so the tap itself is not recorded, then about a second and a half of calibration. Set the phone down and hold still. If you move, calibration starts over (a few times) and then logs anyway. Hold still again before Stop when you are indoors. Double-integrated acceleration drifts: a leftover bias of 0.02 m/s² is about 10 m of error after 30 seconds. Phone GPS is often only good to several meters, so motion smaller than that is mostly the IMU and is not survey-grade. The screen has to stay on — iOS suspends this page in the background.</p>
       </details>
     </section>
 
-    <section id="view-logging" hidden>
-      <div class="rec-row"><span class="rec-dot" aria-hidden="true"></span><span id="rec-label">Recording</span></div>
-      <p id="elapsed" class="elapsed">00:00.0</p>
+    <section id="view-logging" hidden data-phase="settling">
+      <div class="rec-row"><span class="rec-dot" aria-hidden="true"></span><span id="rec-label">Get ready</span></div>
+      <div id="phase-card" class="phase-card settling">
+        <div class="ring-wrap">
+          <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-track" cx="60" cy="60" r="52"></circle>
+            <circle id="phase-ring" class="ring-value" cx="60" cy="60" r="52"></circle>
+          </svg>
+          <div id="phase-count" class="phase-count">1.0</div>
+        </div>
+        <p id="phase-title" class="phase-title">Get ready</p>
+        <p id="phase-detail" class="phase-detail">Set the phone down and hold still</p>
+      </div>
+      <p id="elapsed" class="elapsed" hidden>00:00.0</p>
       <p class="warn">Keep this app open and the screen on. iOS stops the sensors if you leave or the screen locks. There is no background mode.</p>
       <div class="grid">
         <article><strong id="live-rate">—</strong><span>Sample rate</span></article>

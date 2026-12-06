@@ -12,7 +12,7 @@ Paths are relative, so the same files work at that project URL and from a local 
 2. Tap Share → **Add to Home Screen**.
 3. Open **Motion** from the icon so it runs full screen.
 4. Tap **Start** and allow Motion & Orientation and Location.
-5. Hold the phone still for about a second so the accelerometer bias can be estimated.
+5. After you allow motion access, the app waits about a second and throws those samples away, so the tap itself is not part of the bias estimate. Set the phone down. The next screen is **Calibrating — hold still** (about 1.5 s) with a countdown. If the phone moves, calibration starts over, up to three times, and then logs anyway with a warning that the start was not still.
 6. Keep the app in front and the screen on. iOS suspends a web page as soon as you leave it or the screen locks, and the sensors stop. The Screen Wake Lock API is requested while logging. If this iOS version does not grant it, set Auto-Lock to Never for the session (Settings → Display & Brightness → Auto-Lock).
 7. Hold still again, then tap **Stop**.
 
@@ -35,7 +35,7 @@ The unit toggle (metric or imperial) and the acceleration toggle (m/s² or ft/s�
 
 ## Simulate without a phone
 
-**Simulate a walk** plays a rounded-rectangle lap through the same recorder and fusion code. These URLs skip the tap:
+**Simulate a walk** plays a rounded-rectangle lap through the same recorder, including the settle pause and the calibration countdown, then speeds up the rest of the lap. These URLs skip the tap:
 
 - `?demo=logging` — live logging screen, sped up
 - `?demo=results` — results immediately
@@ -52,7 +52,7 @@ That split is intentional. For a motion of a few metres, GPS noise is larger tha
 
 Drift handling when there is no GPS:
 
-- Bias is the mean kinematic acceleration during a quiet start. A large mean is treated as real motion, not bias, so the estimate is not taken if you are already moving.
+- The first second after Start is discarded. Bias is the mean kinematic acceleration over the next 1.5 s, the same window the calibration screen shows. A per-axis spread of 0.4 m/s², a gyro above 18 °/s, or a mean acceleration above 0.8 m/s² counts as movement: that window is dropped and calibration restarts, up to three times. A large mean is treated as real motion, not bias, so the estimate is not taken if you are already moving.
 - Bias stays in the device frame, so it still applies after the phone yaws.
 - If the end of the log is quiet and the moment just before that was a real braking acceleration, a constant world acceleration is removed so net velocity change over a stop-to-stop log is zero, and the position is reintegrated. A coast that never slows down is not treated as a stop.
 - Gaps longer than 0.25 s (the page was backgrounded, or a sample was missed) are not integrated.

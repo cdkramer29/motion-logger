@@ -27,6 +27,20 @@
  */
 
 export const G0 = 9.80665;
+
+/** Time after Start whose samples are thrown away (the tap and the hand settling). */
+export const SETTLE_SECONDS = 1.0;
+/** Still window fused as accelerometer bias. The logger shows this same interval. */
+export const CALIBRATION_SECONDS = 1.5;
+/** How many times a moving calibration window is thrown out before we log anyway. */
+export const MAX_CAL_RESTARTS = 3;
+/** Same numbers calibrate() uses to decide the phone was still. */
+export const STATIONARY_LIMITS = {
+  maxSpread: 0.4,
+  maxGyroDps: 18,
+  maxMean: 0.8,
+  minSamples: 5,
+};
 const EARTH_A = 6378137;
 
 export function deviceToEnu(alphaDeg, betaDeg, gammaDeg) {
@@ -275,6 +289,88 @@ export function kinematicDevice(sample, R, convention, g = G0) {
   return add(sample.raw, scale(up, g));
 }
 
+/**
+ * Stationarity of an already-scaled sample window. This is the check the
+ * logger uses live, and the check calibrate() uses on the recorded window.
+ */
+function measureStill(samples, g) {
+  const raws = [];
+  const lins = [];
+  const gyros = [];
+  const ups = [];
+  let oriCount = 0;
+  for (const s of samples) {
+    const R = orientationOf(s);
+    if (s.ori) oriCount++;
+    ups.push(mulMatVec(transpose(R), [0, 0, 1]));
+    if (s.raw) raws.push(s.raw);
+    if (s.lin) lins.push(s.lin);
+    if (s.gyro) gyros.push(norm(s.gyro));
+  }
+  const upMean = mean(ups.length ? ups : [[0, 0, 1]]);
+  let convention = "gravity";
+  let guessed = true;
+  if (raws.length) {
+    const rawMean = mean(raws);
+    const alignment = dot(rawMean, upMean);
+    if (alignment <= -3) {
+      convention = "gravity";
+      guessed = false;
+    } else if (alignment >= 3) {
+      convention = "specific";
+      guessed = false;
+    }
+  }
+  let linIncludesGravity = false;
+  if (lins.length) {
+    const linMag = norm(mean(lins));
+    if (linMag > 6 && linMag < 14) linIncludesGravity = true;
+  }
+  if (lins.length && !linIncludesGravity) guessed = false;
+
+  const kinSamples = [];
+  for (const s of samples) {
+    const R = orientationOf(s);
+    const src = linIncludesGravity ? { ...s, lin: null } : s;
+    const k = kinematicDevice(src, R, convention, g);
+    if (k) kinSamples.push(k);
+  }
+  const gyroMean = gyros.length ? gyros.reduce((a, b) => a + b, 0) / gyros.length : 0;
+  const spread = kinSamples.length
+    ? Math.max(stdComponent(kinSamples, 0), stdComponent(kinSamples, 1), stdComponent(kinSamples, 2))
+    : Infinity;
+  const meanKin = kinSamples.length ? mean(kinSamples) : [0, 0, 0];
+  const meanNorm = norm(meanKin);
+  const ready = kinSamples.length >= STATIONARY_LIMITS.minSamples;
+  const within =
+    spread < STATIONARY_LIMITS.maxSpread &&
+    gyroMean < STATIONARY_LIMITS.maxGyroDps &&
+    meanNorm < STATIONARY_LIMITS.maxMean;
+  const stationary = ready && within;
+  const exceeds =
+    ready &&
+    (spread >= STATIONARY_LIMITS.maxSpread ||
+      gyroMean >= STATIONARY_LIMITS.maxGyroDps ||
+      meanNorm >= STATIONARY_LIMITS.maxMean);
+  const bias = stationary ? meanKin.slice() : [0, 0, 0];
+  for (let i = 0; i < 3; i++) bias[i] = Math.max(-1.5, Math.min(1.5, bias[i]));
+  return {
+    stationary,
+    exceeds,
+    ready,
+    spread,
+    gyroMean,
+    meanNorm,
+    meanKin,
+    bias,
+    convention,
+    guessed: guessed || oriCount < samples.length * 0.5,
+    linIncludesGravity,
+    oriCount,
+    sampleCount: samples.length,
+  };
+}
+
 function calibrate(samples, seconds, g) {
   if (!(seconds > 0)) {
     return {
@@ -290,74 +386,38 @@ function calibrate(samples, seconds, g) {
   const t0 = samples[0].t;
   const window = samples.filter((s) => s.t <= t0 + seconds);
   const used = window.length >= 5 ? window : samples.slice(0, Math.min(samples.length, 8));
-  const raws = [];
-  const lins = [];
-  const gyros = [];
-  const ups = [];
-  let oriCount = 0;
-  for (const s of used) {
-    const R = orientationOf(s);
-    if (s.ori) oriCount++;
-    ups.push(mulMatVec(transpose(R), [0, 0, 1]));
-    if (s.raw) raws.push(s.raw);
-    if (s.lin) lins.push(s.lin);
-    if (s.gyro) gyros.push(norm(s.gyro));
-  }
-  const upMean = mean(ups);
-  let convention = "gravity";
-  let guessed = true;
-  if (raws.length) {
-    const rawMean = mean(raws);
-    const alignment = dot(rawMean, upMean);
-    if (alignment <= -3) {
-      convention = "gravity";
-      guessed = false;
-    } else if (alignment >= 3) {
-      convention = "specific";
-      guessed = false;
-    }
-  }
-
-  // If "linear" acceleration still has a ~1 g magnitude while still, it is
-  // really accelerationIncludingGravity and must not be trusted as kinematic.
-  let linIncludesGravity = false;
-  if (lins.length) {
-    const linMag = norm(mean(lins));
-    if (linMag > 6 && linMag < 14) linIncludesGravity = true;
-  }
-  // User acceleration does not need a gravity-sign guess.
-  if (lins.length && !linIncludesGravity) guessed = false;
-
-  const kinSamples = [];
-  for (const s of used) {
-    const R = orientationOf(s);
-    const src = linIncludesGravity ? { ...s, lin: null } : s;
-    const k = kinematicDevice(src, R, convention, g);
-    if (k) kinSamples.push(k);
-  }
-
-  const gyroMean = gyros.length ? gyros.reduce((a, b) => a + b, 0) / gyros.length : 0;
-  const spread = kinSamples.length
-    ? Math.max(stdComponent(kinSamples, 0), stdComponent(kinSamples, 1), stdComponent(kinSamples, 2))
-    : Infinity;
-  const meanKin = kinSamples.length ? mean(kinSamples) : [0, 0, 0];
-  // A constant real acceleration has low variance too. Require the mean itself
-  // to be small so "hold still at the start" is what selects a bias, not a launch.
-  const stationary =
-    kinSamples.length >= 5 && spread < 0.4 && gyroMean < 18 && norm(meanKin) < 0.8;
-  const bias = stationary ? meanKin.slice() : [0, 0, 0];
-  // Keep a runaway bias estimate from eating real acceleration.
-  for (let i = 0; i < 3; i++) bias[i] = Math.max(-1.5, Math.min(1.5, bias[i]));
-
+  const measured = measureStill(used, g);
   return {
-    bias,
-    convention,
-    guessed: guessed || oriCount < used.length * 0.5,
-    stationary,
+    bias: measured.bias,
+    convention: measured.convention,
+    guessed: measured.guessed,
+    stationary: measured.stationary,
     seconds: used.length ? used[used.length - 1].t - used[0].t : 0,
-    linIncludesGravity,
-    oriCount,
+    linIncludesGravity: measured.linIncludesGravity,
+    oriCount: measured.oriCount,
   };
+}
+
+/**
+ * Live calibration check. Scales g-vs-m/s² the same way computeTrack does,
+ * then applies STATIONARY_LIMITS. `exceeds` is the "movement detected" signal.
+ */
+export function assessStationary(samples, g = G0) {
+  const normed = (samples || []).map(normalizeSample).filter((s) => finite(s.t));
+  if (!normed.length) {
+    return {
+      stationary: false,
+      exceeds: false,
+      ready: false,
+      spread: Infinity,
+      gyroMean: 0,
+      meanNorm: 0,
+      sampleCount: 0,
+    };
+  }
+  const sensorScale = detectScale(normed);
+  applyScale(normed, sensorScale);
+  return measureStill(normed, g);
 }
 
 function spread(arr, from, to, delta) {
@@ -482,7 +542,7 @@ function emptyTrack() {
  */
 export function computeTrack(motion, gps = [], options = {}) {
   const gapSeconds = options.gapSeconds ?? 0.25;
-  const calibrationSeconds = options.calibrationSeconds ?? 1.2;
+  const calibrationSeconds = options.calibrationSeconds ?? CALIBRATION_SECONDS;
   const g = options.g ?? G0;
   const samples = (motion || []).map(normalizeSample).filter((s) => finite(s.t));
   samples.sort((a, b) => a.t - b.t);
