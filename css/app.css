@@ -303,6 +303,64 @@ h2 {
   50% { opacity: 0.35; }
 }
 
+.phase-card {
+  margin: 6px 0 14px;
+  padding: 16px 16px 18px;
+  border-radius: 20px;
+  background: var(--elev);
+  border: 1px solid rgba(240, 193, 78, 0.45);
+  text-align: center;
+}
+
+.phase-card.calibrating { border-color: rgba(108, 182, 255, 0.5); }
+.phase-card.moved {
+  border-color: rgba(255, 93, 108, 0.75);
+  background: #2a1618;
+}
+.phase-card.confirm { border-color: rgba(61, 220, 151, 0.7); }
+
+.ring-wrap {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  margin: 0 auto 8px;
+}
+
+.ring { width: 132px; height: 132px; transform: rotate(-90deg); }
+.ring-track { fill: none; stroke: rgba(232, 238, 246, 0.1); stroke-width: 8; }
+.ring-value {
+  fill: none;
+  stroke: var(--amber);
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+.phase-card.calibrating .ring-value { stroke: var(--blue); }
+.phase-card.moved .ring-value { stroke: var(--red); }
+.phase-card.confirm .ring-value { stroke: var(--green); }
+
+.phase-count {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font-size: 1.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.phase-title { margin: 0; font-size: 1.2rem; font-weight: 750; letter-spacing: -0.02em; }
+.phase-detail { margin: 6px 0 0; color: var(--muted); font-size: 0.92rem; line-height: 1.35; }
+
+#view-logging[data-phase="settling"] .rec-row,
+#view-logging[data-phase="calibrating"] .rec-row { color: var(--amber); }
+#view-logging[data-phase="moved"] .rec-row { color: var(--red); }
+#view-logging[data-phase="confirm"] .rec-row { color: var(--green); }
+#view-logging[data-phase="settling"] .rec-dot,
+#view-logging[data-phase="calibrating"] .rec-dot { background: var(--amber); animation: none; }
+#view-logging[data-phase="moved"] .rec-dot { background: var(--red); animation: none; }
+#view-logging[data-phase="confirm"] .rec-dot { background: var(--green); }
+
 .elapsed {
   margin: 4px 0 8px;
   text-align: center;

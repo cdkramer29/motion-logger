@@ -1,4 +1,5 @@
-import { alphaFromCompassHeading, computeTrack, G0 } from "./fusion.js";
+import { alphaFromCompassHeading, computeTrack, G0, MAX_CAL_RESTARTS, SETTLE_SECONDS, CALIBRATION_SECONDS } from "./fusion.js";
+import { CaptureSession } from "./capture.js";
 import { generateDemo } from "./demo.js";
 import {
   convert,
@@ -148,11 +149,18 @@ function pushMotionSample(sample) {
   r.latest = sample;
 }
 
+function clock() {
+  const r = state.rec;
+  if (!r) return 0;
+  return (performance.now() - r.tapPerf) / 1000;
+}
+
 function elapsedNow() {
   const r = state.rec;
   if (!r) return 0;
-  if (r.source === "demo") return r.simElapsed;
-  return (performance.now() - r.t0Perf) / 1000;
+  if (r.source === "demo") return r.simElapsed || 0;
+  if (!r.capture || r.capture.phase !== "logging") return 0;
+  return Math.max(0, clock() - (r.capture.loggingOrigin || 0));
 }
 
 function sampleRate() {
@@ -173,12 +181,68 @@ function fmtAccelMag(ms2) {
   return `${native} · ${formatNumber(g, 2)} g`;
 }
 
+const RING_LEN = 2 * Math.PI * 52;
+
+function paintPhase(rec) {
+  const card = $("phase-card");
+  const capture = rec.capture;
+  if (!capture) return;
+  if (capture.phase === "logging" && !rec.sawLogging) {
+    rec.sawLogging = true;
+    rec.confirmUntil = performance.now() + 700;
+  }
+  const confirming = rec.sawLogging && performance.now() < rec.confirmUntil;
+  const st = capture.status();
+  const moved = st.movement;
+  let tone = "logging";
+  if (confirming) tone = "confirm";
+  else if (st.phase === "settling") tone = "settling";
+  else if (moved) tone = "moved";
+  else if (st.phase === "calibrating") tone = "calibrating";
+  $("view-logging").dataset.phase = tone;
+  const showCard = st.phase !== "logging" || confirming;
+  card.hidden = !showCard;
+  card.className = `phase-card ${tone}`;
+  $("elapsed").hidden = showCard;
+  const ring = $("phase-ring");
+  ring.style.strokeDasharray = `${RING_LEN}`;
+  ring.style.strokeDashoffset = `${RING_LEN * (1 - (confirming ? 1 : st.progress))}`;
+  $("phase-count").textContent = confirming ? "Go" : st.remaining.toFixed(1);
+  if (confirming) {
+    $("phase-title").textContent = "Logging";
+    $("phase-detail").textContent = "Bias window captured. Keep the phone in view.";
+    $("rec-label").textContent = "Logging";
+    return;
+  }
+  if (st.phase === "settling") {
+    $("phase-title").textContent = "Get ready";
+    $("phase-detail").textContent = "Set the phone down and hold still. The tap is not recorded.";
+    $("rec-label").textContent = "Get ready";
+    return;
+  }
+  if (st.phase === "calibrating" && moved) {
+    $("phase-title").textContent = "Movement detected — hold still";
+    $("phase-detail").textContent = `Calibration restarted (${st.restarts} of ${MAX_CAL_RESTARTS}).`;
+    $("rec-label").textContent = "Hold still";
+    return;
+  }
+  if (st.phase === "calibrating") {
+    $("phase-title").textContent = "Calibrating — hold still";
+    $("phase-detail").textContent = st.restarts
+      ? `Measuring bias again (${st.restarts} of ${MAX_CAL_RESTARTS} restarts used).`
+      : "Measuring accelerometer bias.";
+    $("rec-label").textContent = "Calibrating";
+    return;
+  }
+  $("rec-label").textContent = rec.source === "demo" ? "Simulated" : "Recording";
+}
+
 function paintLogging() {
   const r = state.rec;
   if (!r) return;
+  paintPhase(r);
   const elapsed = elapsedNow();
   $("elapsed").textContent = formatDuration(elapsed);
-  $("rec-label").textContent = elapsed < 1.2 ? "Hold still" : r.source === "demo" ? "Simulated" : "Recording";
   $("live-rate").textContent = r.t.length < 2 ? "—" : `${sampleRate()} Hz`;
   const gps = r.latestGps;
   if (r.geoError && !gps) {
@@ -186,7 +250,7 @@ function paintLogging() {
   } else if (!gps) {
     $("live-gps").textContent = r.source === "demo" ? "Waiting" : "Searching";
   } else {
-    const age = elapsed - gps.t;
+    const age = (r.source === "demo" ? elapsed : clock()) - gps.t;
     const acc = convert(gps.accuracy || 0, "m", state.system);
     const accText = finite(gps.accuracy) ? `±${formatNumber(acc.value, acc.value >= 10 ? 0 : 1)} ${acc.unit}` : "fix";
     $("live-gps").textContent = age > 3 ? `Stale ${accText}` : accText;
@@ -210,7 +274,11 @@ function paintLogging() {
   if (r.source === "demo") $("live-wake").textContent = "Simulated";
   else if (state.wakeLock) $("live-wake").textContent = "Held";
   else $("live-wake").textContent = "Unavailable";
-  $("live-meta").textContent = `${r.t.length} motion samples · ${r.gps.length} GPS fixes`;
+  const phase = r.capture ? r.capture.phase : "logging";
+  if (phase === "settling") $("live-meta").textContent = "Waiting out the tap";
+  else if (phase === "calibrating") $("live-meta").textContent = `${r.capture.status().windowSamples} calibration samples`;
+  else $("live-meta").textContent = `${r.t.length} motion samples · ${r.gps.length} GPS fixes`;
+  maybeWarnNoSamples(r);
   if (!vec) {
     $("live-vec").textContent = "Waiting for motion samples";
     return;
@@ -258,7 +326,8 @@ async function finishRecording(discard) {
   rec.finishing = true;
   stopSensors();
   state.rec = null;
-  if (discard || rec.t.length < 5) {
+  const stillArming = rec.capture && rec.capture.phase !== "logging";
+  if (discard || stillArming || rec.t.length < 5) {
     show("home");
     return;
   }
@@ -281,12 +350,41 @@ async function finishRecording(discard) {
   showResults(session, track);
 }
 
+function maybeWarnNoSamples(rec) {
+  if (!rec || rec.warned || rec.source === "demo") return;
+  if (!rec.capture || rec.capture.phase !== "logging") return;
+  if (rec.t.length > 0) return;
+  const waited = SETTLE_SECONDS + CALIBRATION_SECONDS + 1.5;
+  if (clock() < waited) return;
+  rec.warned = true;
+  setBanner("No motion samples yet. This browser may not expose the sensors. On iPhone, use the Home Screen app, or run Simulate a walk.", "info");
+}
+
 function beginLogging(source) {
   state.rec = newRecording(source);
+  const rec = state.rec;
+  rec.tapPerf = performance.now();
+  rec.confirmUntil = 0;
+  rec.sawLogging = false;
+  rec.warned = false;
   state.latestOri = null;
+  rec.capture = new CaptureSession({
+    onSample: (sample) => {
+      if (state.rec !== rec) return;
+      pushMotionSample(sample);
+    },
+    onGps: (fix) => {
+      if (state.rec !== rec) return;
+      rec.gps.push(fix);
+    },
+  });
   show("logging");
   paintLogging();
-  state.uiTimer = setInterval(paintLogging, 100);
+  state.uiTimer = setInterval(() => {
+    if (state.rec !== rec) return;
+    if (rec.source === "device") rec.capture.advance((performance.now() - rec.tapPerf) / 1000);
+    paintLogging();
+  }, 100);
 }
 
 async function startWake() {
@@ -321,10 +419,10 @@ function startGeo() {
 }
 
 function onGeo(pos) {
-  if (!state.rec || state.rec.source !== "device") return;
+  if (!state.rec || state.rec.source !== "device" || !state.rec.capture) return;
   const c = pos.coords;
   const fix = {
-    t: (performance.now() - state.rec.t0Perf) / 1000,
+    t: (performance.now() - state.rec.tapPerf) / 1000,
     lat: c.latitude,
     lon: c.longitude,
     alt: c.altitude,
@@ -333,8 +431,8 @@ function onGeo(pos) {
     accuracy: c.accuracy,
     altitudeAccuracy: c.altitudeAccuracy,
   };
-  state.rec.gps.push(fix);
   state.rec.latestGps = fix;
+  state.rec.capture.ingestGps(fix);
   state.rec.geoError = "";
 }
 
@@ -353,17 +451,19 @@ function onOrientation(event) {
 }
 
 function onMotion(event) {
-  if (!state.rec || state.rec.source !== "device") return;
+  if (!state.rec || state.rec.source !== "device" || !state.rec.capture) return;
   const a = event.acceleration;
   const ag = event.accelerationIncludingGravity;
   const rr = event.rotationRate;
-  pushMotionSample({
-    t: (performance.now() - state.rec.t0Perf) / 1000,
+  const sample = {
+    t: (performance.now() - state.rec.tapPerf) / 1000,
     lin: a && finite(a.x) && finite(a.y) && finite(a.z) ? [a.x, a.y, a.z] : null,
     raw: ag && finite(ag.x) && finite(ag.y) && finite(ag.z) ? [ag.x, ag.y, ag.z] : null,
     gyro: rr && finite(rr.alpha) && finite(rr.beta) && finite(rr.gamma) ? [rr.alpha, rr.beta, rr.gamma] : null,
     ori: state.latestOri ? state.latestOri.slice() : null,
-  });
+  };
+  state.rec.latest = sample;
+  state.rec.capture.ingestMotion(sample);
 }
 
 async function onStart() {
@@ -403,11 +503,6 @@ async function onStart() {
   window.addEventListener("devicemotion", onMotion);
   window.addEventListener("deviceorientation", onOrientation);
   state.rec.listening = true;
-  setTimeout(() => {
-    if (state.rec === token && state.rec.t.length === 0) {
-      setBanner("No motion samples yet. This browser may not expose the sensors. On iPhone, use the Home Screen app, or run Simulate a walk.", "info");
-    }
-  }, 1800);
 }
 
 function recordingFromDemo(demo, startedAt) {
@@ -451,21 +546,46 @@ async function runDemo(immediate) {
   let i = 0;
   let g = 0;
   const speed = 14;
-  const wall = performance.now();
+  let logWall0 = 0;
   const frame = (now) => {
     if (state.rec !== token) return;
-    const target = ((now - wall) / 1000) * speed;
-    while (i < demo.motion.length && demo.motion[i].t <= target) {
-      pushMotionSample(demo.motion[i]);
+    const wall = (now - token.tapPerf) / 1000;
+    if (token.capture.phase !== "logging") {
+      token.capture.advance(wall);
+      while (i < demo.motion.length) {
+        const capT = SETTLE_SECONDS + demo.motion[i].t;
+        if (capT > wall + 1e-9) break;
+        token.latest = demo.motion[i];
+        token.capture.ingestMotion({ ...demo.motion[i], t: capT });
+        i++;
+      }
+      while (g < demo.gps.length) {
+        const capT = SETTLE_SECONDS + demo.gps[g].t;
+        if (capT > wall + 1e-9) break;
+        token.latestGps = demo.gps[g];
+        token.capture.ingestGps({ ...demo.gps[g], t: capT });
+        g++;
+      }
+      token.simElapsed = 0;
+      if (token.capture.phase !== "logging") {
+        token.raf = requestAnimationFrame(frame);
+        return;
+      }
+      logWall0 = now;
+    }
+    const sim = CALIBRATION_SECONDS + ((now - logWall0) / 1000) * speed;
+    while (i < demo.motion.length && demo.motion[i].t <= sim + 1e-9) {
+      token.latest = demo.motion[i];
+      token.capture.ingestMotion({ ...demo.motion[i], t: SETTLE_SECONDS + demo.motion[i].t });
       i++;
     }
-    while (g < demo.gps.length && demo.gps[g].t <= target) {
-      token.gps.push(demo.gps[g]);
+    while (g < demo.gps.length && demo.gps[g].t <= sim + 1e-9) {
       token.latestGps = demo.gps[g];
+      token.capture.ingestGps({ ...demo.gps[g], t: SETTLE_SECONDS + demo.gps[g].t });
       g++;
     }
-    token.simElapsed = Math.min(target, demo.duration);
-    if (i >= demo.motion.length) {
+    token.simElapsed = token.t.length ? token.t[token.t.length - 1] : 0;
+    if (i >= demo.motion.length && g >= demo.gps.length) {
       void finishRecording(false);
       return;
     }

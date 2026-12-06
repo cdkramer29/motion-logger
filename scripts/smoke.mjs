@@ -41,6 +41,19 @@ if (!homeText.includes("Motion")) throw new Error(`unexpected title ${homeText}`
 
 await page.click("#simulate");
 await page.waitForSelector("#view-logging:not([hidden])");
+await page.waitForSelector("#phase-card.settling");
+await page.waitForFunction(() => {
+  const left = Number(document.getElementById("phase-count")?.textContent);
+  return left < 0.75 && left > 0.2;
+});
+await page.screenshot({ path: `${outDir}/settling_screen.png` });
+await page.waitForSelector("#phase-card.calibrating", { timeout: 4000 });
+await page.waitForFunction(() => {
+  const left = Number(document.getElementById("phase-count")?.textContent);
+  const samples = document.getElementById("live-meta")?.textContent || "";
+  return left < 1.2 && left > 0.4 && /calibration samples/.test(samples);
+});
+await page.screenshot({ path: `${outDir}/calibrating_screen.png` });
 await page.waitForFunction(() => {
   const elapsed = document.getElementById("elapsed")?.textContent || "";
   const meta = document.getElementById("live-meta")?.textContent || "";
