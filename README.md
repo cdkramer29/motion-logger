@@ -1,2 +1,98 @@
-# motion-logger
-Motion data logging iPhone web app
+# Motion Logger
+
+On-device motion logger for iPhone, installed as a Home Screen web app. It records accelerometer, gyroscope, orientation, and GPS in the browser, fuses them into a local East / North / Up path, and keeps the last few sessions on the phone. There is no server and no build step. GitHub Pages serves this repository from the root of `main`:
+
+https://cdkramer29.github.io/motion-logger/
+
+Paths are relative, so the same files work at that project URL and from a local static server.
+
+## Install on iPhone
+
+1. Open the Pages URL in Safari (not an in-app browser).
+2. Tap Share → **Add to Home Screen**.
+3. Open **Motion** from the icon so it runs full screen.
+4. Tap **Start** and allow Motion & Orientation and Location.
+5. Hold the phone still for about a second so the accelerometer bias can be estimated.
+6. Keep the app in front and the screen on. iOS suspends a web page as soon as you leave it or the screen locks, and the sensors stop. The Screen Wake Lock API is requested while logging. If this iOS version does not grant it, set Auto-Lock to Never for the session (Settings → Display & Brightness → Auto-Lock).
+7. Hold still again, then tap **Stop**.
+
+Motion permission is only granted from a user gesture. iOS shows that prompt reliably when the page was launched from the Home Screen icon. If it is denied: Settings → Safari → Motion & Orientation Access, and Settings → Privacy & Security → Motion & Fitness.
+
+Offline use needs a service worker, which Home Screen web apps support on iOS 16.4 and later. The page still works online on older systems. Wake Lock also needs a recent iOS.
+
+## What is recorded
+
+Each motion sample stores:
+
+- Linear acceleration and acceleration including gravity (m/s² after a g-vs-m/s² check)
+- Gyroscope rotation rate (alpha, beta, gamma, deg/s)
+- Orientation (W3C alpha, beta, gamma). On iOS, `webkitCompassHeading` (degrees clockwise from magnetic north) is converted to W3C alpha with `(360 - heading) mod 360`
+- GPS latitude, longitude, altitude, speed, heading, and horizontal / vertical accuracy, when the browser provides them
+
+Timestamps are seconds from the start of the log. CSV and JSON downloads are SI (metres, m/s, m/s², degrees) even if the screen is showing imperial units. Share uses the iOS share sheet when the browser allows sharing a file; otherwise the buttons download.
+
+The unit toggle (metric or imperial) and the acceleration toggle (m/s² or ft/s², or g) are saved in `localStorage`. The last 8 sessions are kept in IndexedDB on this phone. Open one to recompute the path, or delete it.
+
+## Simulate without a phone
+
+**Simulate a walk** plays a rounded-rectangle lap through the same recorder and fusion code. These URLs skip the tap:
+
+- `?demo=logging` — live logging screen, sped up
+- `?demo=results` — results immediately
+
+## How the path is estimated
+
+Device axes follow the web platform: +x to the right of the screen, +y toward the top, +z out of the screen. Those axes are rotated into East / North / Up with the standard alpha / beta / gamma matrix (flat on its back, top toward north, is identity).
+
+iOS `DeviceMotionEvent` acceleration is in m/s². `acceleration` is gravity-removed and is what the filter integrates when it is present. `accelerationIncludingGravity` on iOS points with gravity (about −9.8 m/s² on z when the phone is flat, screen up). Android usually reports the opposite specific force. During the still start, the mean of that vector is compared with Up from the orientation. The sign that matches is kept. If the magnitude is near 1 instead of near 9.8, the samples are scaled from g to m/s².
+
+The filter is a Kalman filter on each axis (position and velocity). World acceleration, after the startup bias is removed, is the control input. GPS position is the measurement, with noise at least the reported accuracy and never tighter than 4 m, because browser GPS is optimistic. Speed and heading update velocity when the fix is better than about 20 m. A reported speed near zero is a zero-velocity update. A fix that jumps farther than the phone could have moved is dropped.
+
+That split is intentional. For a motion of a few metres, GPS noise is larger than the motion, so the IMU carries the shape. Over hundreds of metres, GPS measurements pull the drifting IMU back. If GPS never arrives, or only one fix arrives, the track is marked **IMU only**.
+
+Drift handling when there is no GPS:
+
+- Bias is the mean kinematic acceleration during a quiet start. A large mean is treated as real motion, not bias, so the estimate is not taken if you are already moving.
+- Bias stays in the device frame, so it still applies after the phone yaws.
+- If the end of the log is quiet and the moment just before that was a real braking acceleration, a constant world acceleration is removed so net velocity change over a stop-to-stop log is zero, and the position is reintegrated. A coast that never slows down is not treated as a stop.
+- Gaps longer than 0.25 s (the page was backgrounded, or a sample was missed) are not integrated.
+
+The gyroscope is logged and used as a quality signal (fast rotation widens the process noise). Attitude comes from the platform orientation events. iOS has already fused gyro, accelerometer, and magnetometer into those angles; integrating the gyro again would be worse.
+
+## Accuracy, plainly
+
+This is not a survey instrument.
+
+- A leftover accelerometer bias of 0.02 m/s², which is a small error for a phone, integrates to about 0.6 m/s of velocity and about 10 m of position in 30 seconds. One degree of attitude error leaks about 0.17 m/s² of gravity into the “linear” acceleration.
+- Indoors or in a city canyon, phone GPS is often 5–30 m, and altitude is worse. The fused path should not be read more finely than that.
+- Magnetometer heading swings near metal and inside a car. The East/North frame rotates with it.
+- The filter’s σ is the model’s variance. It is not a tested position error.
+- There is no barometer fusion and no step detector. Vertical motion is the weakest channel.
+- Results appear after Stop. There is no live map, because the useful product is the saved log.
+
+The results screen repeats the caveats that apply to that particular session (no GPS, coarse GPS, gaps, spikes, detrending).
+
+## Develop
+
+```bash
+python3 -m http.server 8080
+# open http://localhost:8080/?demo=results
+npm test
+```
+
+`npm test` runs the fusion checks in Node: analytic east runs, iOS versus specific-force gravity sign, g-unit scaling, bias removal across a yaw change, a coast that must not be zeroed, a small motion that poor GPS must not drag, a long biased walk that GPS must correct, gaps, outliers, and the simulated lap.
+
+`scripts/smoke.mjs` loads the page in headless mobile Chrome (system Chrome plus `puppeteer-core`), plays the simulated walk, and checks the logging and results screens.
+
+## Layout
+
+| File | Role |
+| --- | --- |
+| `index.html`, `css/app.css`, `js/app.js` | UI |
+| `js/fusion.js` | Rotation, Kalman fusion, detrend |
+| `js/demo.js` | Synthetic lap |
+| `js/charts.js`, `js/plot3d.js` | Time series and the touch-orbit 3D path |
+| `js/storage.js`, `js/export.js` | IndexedDB, CSV, JSON |
+| `sw.js`, `manifest.json`, `apple-touch-icon.png` | Home Screen install and offline shell |
+
+The 3D view is a small canvas camera (drag to rotate, pinch or scroll to zoom) so the app does not depend on a CDN. Libraries are not loaded from the network.
