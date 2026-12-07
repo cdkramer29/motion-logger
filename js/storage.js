@@ -139,7 +139,7 @@ export function packRecording(rec) {
       gamma: f32(rec.gamma),
     },
     gps: rec.gps.map((g) => ({ ...g })),
-    settings: rec.settings || { sensorMode: "fused", calibrate: true },
+    settings: rec.settings || { sensorMode: "fused", calibrate: true, zupt: true },
     preview: rec.preview || null,
   };
 }

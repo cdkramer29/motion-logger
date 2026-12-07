@@ -25,8 +25,10 @@
  * GPS position (and speed/heading when the fix is good) is the measurement.
  * Phone GPS is several meters noisy, so quick motion inside that noise stays
  * on the IMU. Over hundreds of meters the GPS measurements pull out IMU drift.
- * When a fix is rejected or missing, the track is IMU-only and a stop-to-stop
- * detrend removes a constant accel bias if the phone was still at both ends.
+ * When a fix is rejected or missing, the track is IMU-only. While a short
+ * window of acceleration and rotation says the phone is still, a zero-velocity
+ * update holds the Kalman velocity and a slow bias update follows the
+ * accelerometer. There is no end-of-run correction.
  */
 
 export const G0 = 9.80665;
@@ -211,12 +213,14 @@ function normalizeSample(s) {
   const raw = s.raw
     ? vec3(s.raw[0], s.raw[1], s.raw[2])
     : vec3(s.agx, s.agy, s.agz);
-  const gyro = s.gyro
-    ? vec3(s.gyro[0], s.gyro[1], s.gyro[2])
+  const gyroSrc = s.gyro || s.gyroDps;
+  const gyro = gyroSrc
+    ? vec3(gyroSrc[0], gyroSrc[1], gyroSrc[2])
     : vec3(s.ra, s.rb, s.rg);
   let ori = null;
-  if (s.ori && finite(s.ori[0]) && finite(s.ori[1]) && finite(s.ori[2])) {
-    ori = [s.ori[0], s.ori[1], s.ori[2]];
+  const oriSrc = s.ori || s.orientationDeg;
+  if (oriSrc && finite(oriSrc[0]) && finite(oriSrc[1]) && finite(oriSrc[2])) {
+    ori = [oriSrc[0], oriSrc[1], oriSrc[2]];
   } else if (finite(s.alpha) && finite(s.beta) && finite(s.gamma)) {
     ori = [s.alpha, s.beta, s.gamma];
   }
@@ -458,91 +462,6 @@ function spread(arr, from, to, delta) {
   }
 }
 
-function quietAtEnd(samples, cal, g) {
-  if (samples.length < 4) return { quiet: false, decel: false };
-  const tEnd = samples[samples.length - 1].t;
-  const quiet = [];
-  const before = [];
-  for (const s of samples) {
-    const age = tEnd - s.t;
-    const R = orientationOf(s);
-    const src = cal.linIncludesGravity ? { ...s, lin: null } : s;
-    const k = kinematicDevice(src, R, cal.convention, g, cal.frameSign || 1);
-    if (!k) continue;
-    const a = sub(k, cal.bias);
-    const rec = { t: s.t, a: mulMatVec(R, a), gyro: s.gyro ? norm(s.gyro) : 0 };
-    if (age <= 0.7) quiet.push(rec);
-    else if (age <= 2.4) before.push(rec);
-  }
-  if (quiet.length < 3) return { quiet: false, decel: false };
-  let rms = 0;
-  let gmean = 0;
-  for (const q of quiet) {
-    rms += norm(q.a) ** 2;
-    gmean += q.gyro;
-  }
-  rms = Math.sqrt(rms / quiet.length);
-  gmean /= quiet.length;
-  const isQuiet = rms < 0.55 && gmean < 20;
-  // A coast is quiet both at the end and just before it. A real stop has a
-  // braking acceleration and then goes quiet. Only that pattern is detrended.
-  let beforeRms = 0;
-  if (before.length) {
-    for (const b of before) beforeRms += norm(b.a) ** 2;
-    beforeRms = Math.sqrt(beforeRms / before.length);
-  }
-  return { quiet: isQuiet, decel: beforeRms > 0.35 && rms < beforeRms * 0.55, rms };
-}
-
-function detrendStopToStop(out) {
-  const n = out.t.length;
-  if (n < 4) return null;
-  const T = out.t[n - 1] - out.t[0];
-  if (T < 0.5) return null;
-  let ve = 0;
-  let vn = 0;
-  let vu = 0;
-  for (let i = 1; i < n; i++) {
-    const dt = out.t[i] - out.t[i - 1];
-    if (!(dt > 0) || dt > 0.25) continue;
-    ve += out.ae[i] * dt;
-    vn += out.an[i] * dt;
-    vu += out.au[i] * dt;
-  }
-  const dA = [ve / T, vn / T, vu / T];
-  ve = vn = vu = 0;
-  let pe = 0;
-  let pn = 0;
-  let pu = 0;
-  out.east[0] = 0;
-  out.north[0] = 0;
-  out.up[0] = 0;
-  out.ve[0] = 0;
-  out.vn[0] = 0;
-  out.vu[0] = 0;
-  for (let i = 1; i < n; i++) {
-    const dt = out.t[i] - out.t[i - 1];
-    out.ae[i] -= dA[0];
-    out.an[i] -= dA[1];
-    out.au[i] -= dA[2];
-    if (dt > 0 && dt <= 0.25) {
-      pe += ve * dt + 0.5 * out.ae[i] * dt * dt;
-      pn += vn * dt + 0.5 * out.an[i] * dt * dt;
-      pu += vu * dt + 0.5 * out.au[i] * dt * dt;
-      ve += out.ae[i] * dt;
-      vn += out.an[i] * dt;
-      vu += out.au[i] * dt;
-    }
-    out.east[i] = pe;
-    out.north[i] = pn;
-    out.up[i] = pu;
-    out.ve[i] = ve;
-    out.vn[i] = vn;
-    out.vu[i] = vu;
-  }
-  return { dA, magnitude: norm(dA) };
-}
-
 function emptyTrack() {
   return {
     t: [],
@@ -694,11 +613,12 @@ export function computeTrack(motion, gps = [], options = {}) {
         .map((p) => ({ ...p }))
         .sort((a, b) => a.t - b.t);
 
-  const events = [
-    ...samples.map((s) => ({ kind: "m", t: s.t, s })),
-    ...gpsList.map((s) => ({ kind: "g", t: s.t, s })),
-  ];
-  events.sort((a, b) => a.t - b.t || (a.kind === "m" ? -1 : 1));
+  const bias = (cal.bias || [0, 0, 0]).slice();
+  const zuptOn = options.zupt !== false && sensorMode !== "gps";
+  // Confirmed only after this much of the future window stays still. The
+  // uncommitted tail is the rollback: a step never enters the bias update,
+  // and those samples are integrated instead of being zeroed.
+  const ZUPT_WINDOW = 0.45;
 
   const kfE = new AxisKF();
   const kfN = new AxisKF();
@@ -710,12 +630,16 @@ export function computeTrack(motion, gps = [], options = {}) {
   let lastGpsIndex = 0;
   let gpsUsed = 0;
   let gpsRejected = 0;
+  let gpsHeld = 0;
   let gaps = 0;
   let spikes = 0;
   let seenOrientation = false;
   const accuracies = [];
   let verticalGps = false;
   let lastGpsTime = null;
+  let stillTime = 0;
+  let motionTime = 0;
+  let gqi = 0;
 
   const push = (t, aW, specific) => {
     out.t.push(t);
@@ -731,123 +655,139 @@ export function computeTrack(motion, gps = [], options = {}) {
     out.specificG.push(specific);
   };
 
-  for (const ev of events) {
-    if (ev.kind === "m") {
-      const s = ev.s;
-      if (s.ori) seenOrientation = true;
-      if (lastT == null) {
-        lastT = s.t;
-        push(s.t, [0, 0, 0], specificForceG(s, sensorScale, g));
+  const looksStill = (buf, minSpan) => {
+    if (buf.length < 5) return false;
+    const span = buf[buf.length - 1].t - buf[0].t;
+    if (span < minSpan) return false;
+    let mx = 0;
+    let my = 0;
+    let mz = 0;
+    let gx = 0;
+    const n = buf.length;
+    for (const s of buf) {
+      mx += s.kin[0] - bias[0];
+      my += s.kin[1] - bias[1];
+      mz += s.kin[2] - bias[2];
+      gx += s.gyro;
+    }
+    mx /= n;
+    my /= n;
+    mz /= n;
+    gx /= n;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (const s of buf) {
+      sx += (s.kin[0] - bias[0] - mx) ** 2;
+      sy += (s.kin[1] - bias[1] - my) ** 2;
+      sz += (s.kin[2] - bias[2] - mz) ** 2;
+    }
+    const spread = Math.sqrt(Math.max(sx, sy, sz) / n);
+    const meanN = Math.hypot(mx, my, mz);
+    return spread < 0.25 && gx < STATIONARY_LIMITS.maxGyroDps && meanN < 0.3;
+  };
+
+  const fixIsMoving = (fix, prev) => {
+    const speedAcc = finite(fix.speedAccuracy) ? fix.speedAccuracy : 0.25;
+    if (finite(fix.speed) && fix.speed > Math.max(0.5, 2 * speedAcc)) return true;
+    if (!prev) return false;
+    const step = latLonAltToEnu(fix.lat, fix.lon, 0, { lat: prev.lat, lon: prev.lon, alt: 0 });
+    const acc = Math.max(
+      finite(fix.accuracy) ? fix.accuracy : 0,
+      finite(prev.accuracy) ? prev.accuracy : 0,
+    );
+    return Math.hypot(step[0], step[1]) > Math.max(6, 2.5 * acc);
+  };
+
+  // GPS is about 1 Hz, so a fix just after this sample still describes it.
+  // Any fix in that window that says "moving" vetoes the zero-velocity update.
+  const gpsMoving = (t) => {
+    const horizon = 1.25;
+    let prev = null;
+    for (const fix of gpsList) {
+      if (fix.t < t - horizon) {
+        prev = fix;
         continue;
       }
-      let dt = s.t - lastT;
-      if (!(dt > 0)) continue;
-      if (dt > gapSeconds) {
-        gaps++;
-        kfE.Ppp += 25;
-        kfN.Ppp += 25;
-        kfU.Ppp += 36;
-        lastT = s.t;
-        push(s.t, [0, 0, 0], specificForceG(s, sensorScale, g));
-        continue;
-      }
-      const R = orientationOf(s);
-      const src = cal.linIncludesGravity ? { ...s, lin: null } : s;
-      const kin = kinematicDevice(src, R, cal.convention, g, cal.frameSign || 1);
-      let aW = [0, 0, 0];
-      if (kin) {
-        const aD = sub(kin, cal.bias);
-        aW = mulMatVec(R, aD);
-        if (norm(aW) > 60) {
-          aW = [0, 0, 0];
-          spikes++;
-        }
-      }
-      const gyroMag = s.gyro ? norm(s.gyro) : 0;
-      const spin = gyroMag > 80 ? 2.2 : gyroMag > 35 ? 1.5 : 1;
-      kfE.predict(aW[0], dt, 0.55 * spin);
-      kfN.predict(aW[1], dt, 0.55 * spin);
-      kfU.predict(aW[2], dt, 1.3 * spin);
-      lastT = s.t;
-      push(s.t, aW, specificForceG(s, sensorScale, g));
-    } else if (out.t.length) {
-      const fix = ev.s;
-      const acc = finite(fix.accuracy) ? fix.accuracy : 30;
-      if (acc > 80) {
-        gpsRejected++;
-        continue;
-      }
-      if (!origin) {
-        origin = {
-          lat: fix.lat,
-          lon: fix.lon,
-          alt: finite(fix.alt) ? fix.alt : 0,
-        };
-        anchor = [kfE.p, kfN.p, kfU.p];
-        lastGpsIndex = out.t.length - 1;
-        lastGpsTime = fix.t;
-        gpsUsed++;
-        accuracies.push(acc);
-        continue;
-      }
-      const enu = latLonAltToEnu(
-        fix.lat,
-        fix.lon,
-        finite(fix.alt) ? fix.alt : origin.alt,
-        origin,
-      );
-      const zE = anchor[0] + enu[0];
-      const zN = anchor[1] + enu[1];
-      const zU = anchor[2] + enu[2];
-      const jump = Math.hypot(zE - kfE.p, zN - kfN.p);
-      const dtGps = lastGpsTime == null ? 1 : Math.max(0.2, fix.t - lastGpsTime);
-      const allow =
-        Math.max(80, acc * 6) +
-        Math.hypot(kfE.v, kfN.v) * dtGps +
-        30 * dtGps;
-      if (jump > allow) {
-        gpsRejected++;
-        continue;
-      }
-      const before = {
-        pe: kfE.p,
-        pn: kfN.p,
-        pu: kfU.p,
-        ve: kfE.v,
-        vn: kfN.v,
-        vu: kfU.v,
+      if (fix.t > t + horizon) break;
+      if (fixIsMoving(fix, prev)) return true;
+      prev = fix;
+    }
+    return false;
+  };
+
+  const applyGpsFix = (fix, imuStill) => {
+    const acc = finite(fix.accuracy) ? fix.accuracy : 30;
+    if (acc > 80) {
+      gpsRejected++;
+      return;
+    }
+    const moving = gpsMoving(fix.t);
+    if (!origin) {
+      origin = {
+        lat: fix.lat,
+        lon: fix.lon,
+        alt: finite(fix.alt) ? fix.alt : 0,
       };
-      const sigmaH = Math.max(acc, 4);
-      kfE.updatePos(zE, sigmaH);
-      kfN.updatePos(zN, sigmaH);
-      // Phone altitude is often tens of metres off. Only a tight reported
-      // accuracy is allowed to move height; otherwise the vertical channel
-      // stays on the IMU and the UI says so.
-      if (finite(fix.alt) && finite(fix.altitudeAccuracy) && fix.altitudeAccuracy < 8) {
-        kfU.updatePos(zU, Math.max(fix.altitudeAccuracy, 3));
-        verticalGps = true;
+      anchor = [kfE.p, kfN.p, kfU.p];
+      lastGpsIndex = Math.max(0, out.t.length - 1);
+      lastGpsTime = fix.t;
+      gpsUsed++;
+      accuracies.push(acc);
+      return;
+    }
+    const enu = latLonAltToEnu(
+      fix.lat,
+      fix.lon,
+      finite(fix.alt) ? fix.alt : origin.alt,
+      origin,
+    );
+    const zE = anchor[0] + enu[0];
+    const zN = anchor[1] + enu[1];
+    const zU = anchor[2] + enu[2];
+    const jump = Math.hypot(zE - kfE.p, zN - kfN.p);
+    const dtGps = lastGpsTime == null ? 1 : Math.max(0.2, fix.t - lastGpsTime);
+    const allow = Math.max(80, acc * 6) + Math.hypot(kfE.v, kfN.v) * dtGps + 30 * dtGps;
+    if (jump > allow) {
+      gpsRejected++;
+      return;
+    }
+    if (imuStill && !moving) {
+      gpsHeld++;
+      gpsUsed++;
+      accuracies.push(acc);
+      lastGpsTime = fix.t;
+      return;
+    }
+    const before = { pe: kfE.p, pn: kfN.p, pu: kfU.p, ve: kfE.v, vn: kfN.v, vu: kfU.v };
+    const sigmaH = Math.max(acc, 4);
+    kfE.updatePos(zE, sigmaH);
+    kfN.updatePos(zN, sigmaH);
+    if (finite(fix.alt) && finite(fix.altitudeAccuracy) && fix.altitudeAccuracy < 8) {
+      kfU.updatePos(zU, Math.max(fix.altitudeAccuracy, 3));
+      verticalGps = true;
+    }
+    const speed = finite(fix.speed) ? fix.speed : null;
+    if (speed != null && acc < 20) {
+      if (speed < 0.35) {
+        kfE.updateVel(0, 0.15);
+        kfN.updateVel(0, 0.15);
+        kfU.updateVel(0, 0.3);
+      } else if (speed > 0.5 && finite(fix.heading)) {
+        const h = (fix.heading * Math.PI) / 180;
+        const sigmaV = Math.max(0.45, acc * 0.12);
+        kfE.updateVel(speed * Math.sin(h), sigmaV);
+        kfN.updateVel(speed * Math.cos(h), sigmaV);
       }
-      const speed = finite(fix.speed) ? fix.speed : null;
-      if (speed != null && acc < 20) {
-        if (speed < 0.35) {
-          kfE.updateVel(0, 0.15);
-          kfN.updateVel(0, 0.15);
-          kfU.updateVel(0, 0.3);
-        } else if (speed > 0.5 && finite(fix.heading)) {
-          const h = (fix.heading * Math.PI) / 180;
-          const sigmaV = Math.max(0.45, acc * 0.12);
-          kfE.updateVel(speed * Math.sin(h), sigmaV);
-          kfN.updateVel(speed * Math.cos(h), sigmaV);
-        }
-      }
-      const idx = out.t.length - 1;
+    }
+    const idx = out.t.length - 1;
+    if (idx >= 0) {
       spread(out.east, lastGpsIndex, idx, kfE.p - before.pe);
       spread(out.north, lastGpsIndex, idx, kfN.p - before.pn);
       spread(out.up, lastGpsIndex, idx, kfU.p - before.pu);
       spread(out.ve, lastGpsIndex, idx, kfE.v - before.ve);
       spread(out.vn, lastGpsIndex, idx, kfN.v - before.vn);
       spread(out.vu, lastGpsIndex, idx, kfU.v - before.vu);
-      // Keep the live filter state equal to the corrected endpoint.
       kfE.p = out.east[idx];
       kfN.p = out.north[idx];
       kfU.p = out.up[idx];
@@ -855,20 +795,98 @@ export function computeTrack(motion, gps = [], options = {}) {
       kfN.v = out.vn[idx];
       kfU.v = out.vu[idx];
       lastGpsIndex = idx;
-      lastGpsTime = fix.t;
-      gpsUsed++;
-      accuracies.push(acc);
     }
-  }
+    lastGpsTime = fix.t;
+    gpsUsed++;
+    accuracies.push(acc);
+  };
 
-  const end = quietAtEnd(samples, cal, g);
-  let detrended = null;
-  // A coast is quiet at the end too. Only detrend a track that never really
-  // moved, or one that shows a braking acceleration and then goes quiet.
-  const neverMoved = end.quiet && !motionWasReal(out);
-  if (gpsUsed === 0 && cal.stationary && end.quiet && (end.decel || neverMoved)) {
-    detrended = detrendStopToStop(out);
+  const applyGpsUpTo = (t, imuStill) => {
+    while (gqi < gpsList.length && gpsList[gqi].t <= t + 1e-9) {
+      applyGpsFix(gpsList[gqi], imuStill);
+      gqi++;
+    }
+  };
+
+  const commitSample = (item, windowStill) => {
+    const applyZupt = zuptOn && windowStill;
+    const s = item.s;
+    if (lastT == null) {
+      lastT = s.t;
+      if (s.ori) seenOrientation = true;
+      push(s.t, [0, 0, 0], specificForceG(s, sensorScale, g));
+      applyGpsUpTo(s.t, false);
+      return;
+    }
+    const dt = s.t - lastT;
+    if (!(dt > 0)) return;
+    if (s.ori) seenOrientation = true;
+    motionTime += dt;
+    if (dt > gapSeconds) {
+      gaps++;
+      kfE.Ppp += 25;
+      kfN.Ppp += 25;
+      kfU.Ppp += 36;
+      lastT = s.t;
+      push(s.t, [0, 0, 0], specificForceG(s, sensorScale, g));
+      applyGpsUpTo(s.t, false);
+      return;
+    }
+    let aW = [0, 0, 0];
+    if (item.kin) {
+      const aD = sub(item.kin, bias);
+      aW = mulMatVec(item.R, aD);
+      if (norm(aW) > 60) {
+        aW = [0, 0, 0];
+        spikes++;
+      }
+    }
+    const spin = item.gyro > 80 ? 2.2 : item.gyro > 35 ? 1.5 : 1;
+    kfE.predict(aW[0], dt, 0.55 * spin);
+    kfN.predict(aW[1], dt, 0.55 * spin);
+    kfU.predict(aW[2], dt, 1.3 * spin);
+    if (windowStill) stillTime += dt;
+    if (applyZupt) {
+      // Velocity measurement only. The cross-covariance would otherwise rewind
+      // position when a real stop brings a large speed down to zero.
+      kfE.Ppv = 0;
+      kfN.Ppv = 0;
+      kfU.Ppv = 0;
+      kfE.updateVel(0, 0.05);
+      kfN.updateVel(0, 0.05);
+      kfU.updateVel(0, 0.05);
+      if (item.kin) {
+        const alpha = 1 - Math.exp(-dt / 8);
+        bias[0] += alpha * (item.kin[0] - bias[0]);
+        bias[1] += alpha * (item.kin[1] - bias[1]);
+        bias[2] += alpha * (item.kin[2] - bias[2]);
+      }
+    }
+    lastT = s.t;
+    push(s.t, aW, specificForceG(s, sensorScale, g));
+    applyGpsUpTo(s.t, applyZupt);
+  };
+
+  const pending = [];
+  const drain = (force) => {
+    while (pending.length) {
+      const span = pending[pending.length - 1].t - pending[0].t;
+      if (!force && span < ZUPT_WINDOW) break;
+      const minSpan = force ? 0.2 : ZUPT_WINDOW - 0.08;
+      const windowStill = looksStill(pending, minSpan) && !gpsMoving(pending[0].t);
+      commitSample(pending.shift(), windowStill);
+    }
+  };
+
+  for (const s of samples) {
+    const R = orientationOf(s);
+    const src = cal.linIncludesGravity ? { ...s, lin: null } : s;
+    const kin = kinematicDevice(src, R, cal.convention, g, cal.frameSign || 1) || [0, 0, 0];
+    pending.push({ s, t: s.t, R, kin, gyro: s.gyro ? norm(s.gyro) : 0 });
+    drain(false);
   }
+  drain(true);
+  if (gqi < gpsList.length && out.t.length) applyGpsUpTo(out.t[out.t.length - 1] + 1, false);
 
   const medAcc = median(accuracies);
   let mode = "imu-only";
@@ -899,7 +917,7 @@ export function computeTrack(motion, gps = [], options = {}) {
   }
   if (sensorMode === "motion") {
     caveats.push(
-      "Motion sensors only. GPS was not fused. If the phone was still at the start and after a real stop, a constant drift is removed; otherwise position is plain double-integrated acceleration.",
+      "Motion sensors only. GPS was not fused. Position is double-integrated acceleration, and velocity is held at zero only while the phone is detected still.",
     );
   } else if (mode === "imu-only") {
     if (gpsUsed === 1) {
@@ -920,13 +938,20 @@ export function computeTrack(motion, gps = [], options = {}) {
       `GPS and the IMU are fused (median accuracy ${medAcc.toFixed(0)} m). Motion inside that radius is mostly the IMU and still drifts between fixes.`,
     );
   }
-  if (detrended) {
+  const stillFraction = motionTime > 0 ? stillTime / motionTime : 0;
+  if (!zuptOn) {
     caveats.push(
-      `IMU-only stop-to-stop detrend removed a constant drift of ${detrended.magnitude.toFixed(3)} m/s², assuming the phone was still at the start and after a real stop at the end. A coast that never slows down is not detrended.`,
+      "Zero-velocity correction was off, so a drifting accelerometer bias integrates straight into position.",
     );
-  } else if (mode === "imu-only" && !end.quiet) {
+  } else {
+    const pct = Math.round(stillFraction * 100);
     caveats.push(
-      "The phone was still moving when the log stopped, so the IMU-only drift was left in place. Hold still for a second before stopping if you need a cleaner IMU track.",
+      `Zero-velocity updates held the phone still for ${pct}% of the recording. A smooth coast with no GPS and little rotation is indistinguishable from sitting still and is held too.`,
+    );
+  }
+  if (gpsHeld > 0) {
+    caveats.push(
+      "While the phone was still, GPS position updates were ignored so a wandering indoor fix could not drag the track.",
     );
   }
   if (!verticalGps && mode !== "imu-only") {
@@ -972,9 +997,13 @@ export function computeTrack(motion, gps = [], options = {}) {
     origin,
     gpsUsed,
     gpsRejected,
+    gpsHeld,
     gaps,
     spikes,
-    detrended,
+    detrended: null,
+    zuptEnabled: zuptOn,
+    stillFraction,
+    accelBias: bias.slice(),
     horizontalSigma: Math.sqrt(Math.max(0, kfE.Ppp + kfN.Ppp)),
     summary,
   };
@@ -984,14 +1013,6 @@ function specificForceG(sample, sensorScale, g) {
   if (sample.raw) return norm(sample.raw) / g;
   if (sample.lin) return norm(add(sample.lin, [0, 0, g])) / g;
   return NaN;
-}
-
-function motionWasReal(out) {
-  let hot = 0;
-  for (let i = 0; i < out.ae.length; i++) {
-    if (Math.hypot(out.ae[i], out.an[i], out.au[i]) > 0.6) hot++;
-  }
-  return hot >= 5 && hot > out.ae.length * 0.04;
 }
 
 function summarizeEmpty() {

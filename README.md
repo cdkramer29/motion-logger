@@ -14,7 +14,7 @@ Paths are relative, so the same files work at that project URL and from a local 
 4. Tap **Start** and allow Motion & Orientation and Location.
 5. After you allow motion access, the app waits about a second and throws those samples away, so the tap itself is not part of the bias estimate. Set the phone down. The next screen is **Calibrating — hold still** (about 1.5 s) with a countdown. If the phone moves, calibration starts over, up to three times, and then logs anyway with a warning that the start was not still.
 6. Keep the app in front and the screen on. iOS suspends a web page as soon as you leave it or the screen locks, and the sensors stop. The Screen Wake Lock API is requested while logging. If this iOS version does not grant it, set Auto-Lock to Never for the session (Settings → Display & Brightness → Auto-Lock).
-7. Hold still again, then tap **Stop**.
+7. Tap **Stop** when you are done. There is no extra hold-still step.
 
 Motion permission is only granted from a user gesture. iOS shows that prompt reliably when the page was launched from the Home Screen icon. If it is denied: Settings → Safari → Motion & Orientation Access, and Settings → Privacy & Security → Motion & Fitness.
 
@@ -31,15 +31,17 @@ Each motion sample stores:
 
 Timestamps are seconds from the start of the log. CSV and JSON downloads are SI (metres, m/s, m/s², degrees) even if the screen is showing imperial units. Share uses the iOS share sheet when the browser allows sharing a file; otherwise the buttons download.
 
-The unit toggle (metric or imperial) and the acceleration toggle (m/s² or ft/s², or g) are saved in `localStorage`. The gear on the start screen saves the sensor mode and whether to calibrate at the start. The next recording uses those choices, and the session stores them so the results screen can say which mode it was. The last 8 sessions are kept in IndexedDB on this phone. Open one to recompute the path, or delete it.
+The unit toggle (metric or imperial) and the acceleration toggle (m/s² or ft/s², or g) are saved in `localStorage`. The gear on the start screen saves the sensor mode, whether to calibrate at the start, and whether zero-velocity correction is on. The next recording uses those choices, and the session stores them so the results screen can say which mode it was. The last 8 sessions are kept in IndexedDB on this phone. Open one to recompute the path, or delete it.
 
 Sensor modes:
 
 - **Fused (GPS + motion sensors)** is the default. Motion permission and high-accuracy GPS are both requested.
 - **GPS only** does not request motion permission. Position and velocity come from GPS. Acceleration is the change in GPS velocity and is labeled that way.
-- **Motion sensors only** does not start geolocation. The stop-to-stop drift removal still runs when the phone was still at both ends.
+- **Motion sensors only** does not start geolocation. Zero-velocity correction still runs, using the accelerometer and gyro only.
 
-**Calibrate at start** is on by default. Turn it off to skip the settle pause and the still window, start logging immediately, and leave accelerometer bias at zero. The results note that calibration was skipped. GPS-only recordings do not calibrate, because they do not use the accelerometer.
+**Calibrate at start** is on by default. Turn it off to skip the settle pause and the still window, start logging immediately, and leave the opening accelerometer bias at zero. The results note that calibration was skipped. GPS-only recordings do not calibrate, because they do not use the accelerometer.
+
+**Zero-velocity correction** is on by default, in fused and motion-only modes. GPS-only recordings do not use it. Turn it off and the results say so. The results also say what fraction of the recording was detected as still.
 
 ## Simulate without a phone
 
@@ -58,11 +60,13 @@ The filter is a Kalman filter on each axis (position and velocity). World accele
 
 That split is intentional. For a motion of a few metres, GPS noise is larger than the motion, so the IMU carries the shape. Over hundreds of metres, GPS measurements pull the drifting IMU back. If GPS never arrives, or only one fix arrives, the track is marked **IMU only**.
 
-Drift handling when there is no GPS:
+Drift handling:
 
 - The first second after Start is discarded. Bias is the mean kinematic acceleration over the next 1.5 s, the same window the calibration screen shows. A per-axis spread of 0.4 m/s², a gyro above 18 °/s, or a mean acceleration above 0.8 m/s² counts as movement: that window is dropped and calibration restarts, up to three times. A large mean is treated as real motion, not bias, so the estimate is not taken if you are already moving.
-- Bias stays in the device frame, so it still applies after the phone yaws.
-- If the end of the log is quiet and the moment just before that was a real braking acceleration, a constant world acceleration is removed so net velocity change over a stop-to-stop log is zero, and the position is reintegrated. A coast that never slows down is not treated as a stop.
+- Bias stays in the device frame, so it still applies after the phone yaws. That opening estimate is the starting bias. It is not rewritten at the end of the log.
+- While logging, a sliding window of about half a second looks at acceleration spread and gyro magnitude. Once that window has been still for the whole interval, the filter takes a zero-velocity measurement (it does not hard-set velocity) and a slow average follows the accelerometer bias. The moment the window shows motion, both updates stop and the uncommitted tail is integrated, so the first step is not absorbed into the bias. In fused mode a GPS speed above about 0.5 m/s, or a position jump well beyond the reported accuracy, vetoes the update. When the IMU and GPS both say the phone is still, GPS position updates are ignored so an indoor fix cannot wander the track.
+- There is no end-of-run correction and no hold-still step after Stop.
+- A smooth coast with the accelerometer near zero and the gyro quiet is indistinguishable from sitting still. With GPS speed available, the veto keeps the coast. In motion-only mode that coast is held. That is a known limit, not something the stop button fixes.
 - Gaps longer than 0.25 s (the page was backgrounded, or a sample was missed) are not integrated.
 
 The gyroscope is logged and used as a quality signal (fast rotation widens the process noise). Attitude comes from the platform orientation events. iOS has already fused gyro, accelerometer, and magnetometer into those angles; integrating the gyro again would be worse.
@@ -79,7 +83,7 @@ This is not a survey instrument.
 - There is no barometer fusion and no step detector. Vertical motion is the weakest channel.
 - Results appear after Stop. There is no live map, because the useful product is the saved log.
 
-The results screen repeats the caveats that apply to that particular session (no GPS, coarse GPS, gaps, spikes, detrending).
+The results screen repeats the caveats that apply to that particular session (no GPS, coarse GPS, gaps, spikes, how much of the run was still, and a note when zero-velocity correction was off).
 
 ## Develop
 
@@ -89,7 +93,21 @@ python3 -m http.server 8080
 npm test
 ```
 
-`npm test` runs the fusion checks in Node: analytic east runs, iOS versus specific-force gravity sign, g-unit scaling, bias removal across a yaw change, a coast that must not be zeroed, a small motion that poor GPS must not drag, a long biased walk that GPS must correct, gaps, outliers, and the simulated lap.
+`npm test` runs the fusion checks in Node: analytic east runs, iOS versus specific-force gravity sign, g-unit scaling, bias removal across a yaw change, a smooth coast that GPS must not freeze and that motion-only mode does hold, a still phone with a trending bias, a stepping walk, indoor GPS wander, a small motion that poor GPS must not drag, a long biased walk that GPS must correct, gaps, outliers, and the simulated lap.
+
+To replay an exported session JSON on this pipeline:
+
+```bash
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { replaySession } from "./js/replay.js";
+const session = JSON.parse(readFileSync("session.json", "utf8"));
+const track = replaySession(session, { sensorMode: "motion" });
+console.log(track.summary, track.stillFraction, track.zuptEnabled, track.caveats);
+'
+```
+
+`replaySession` reads the motion array from a JSON download (`lin`, `raw`, `gyroDps`, `orientationDeg`) or the columnar session stored on the phone. Settings in the file are used unless the second argument overrides them. Pass `sensorMode: "motion"` for an IMU-only recording whose export has no settings. `track.summary.distanceGround` is the path length in metres and `track.summary.displacementGround` is the straight-line displacement.
 
 `scripts/smoke.mjs` loads the page in headless mobile Chrome (system Chrome plus `puppeteer-core`), plays the simulated walk, and checks the logging and results screens.
 
@@ -98,7 +116,8 @@ npm test
 | File | Role |
 | --- | --- |
 | `index.html`, `css/app.css`, `js/app.js` | UI |
-| `js/fusion.js` | Rotation, Kalman fusion, detrend |
+| `js/fusion.js` | Rotation, Kalman fusion, zero-velocity updates |
+| `js/replay.js` | Recompute a track from an exported session |
 | `js/demo.js` | Synthetic lap |
 | `js/charts.js`, `js/plot3d.js` | Time series and the touch-orbit 3D path |
 | `js/storage.js`, `js/export.js` | IndexedDB, CSV, JSON |

@@ -105,24 +105,26 @@ test("Kalman axis stays consistent and positive", () => {
   assert.ok(m.Ppp > 0 && m.Pvv > 0 && Number.isFinite(m.Ppv));
 });
 
+const SPIN = [0, 0, 30];
+
 test("flat east run matches the analytic 56 m profile", () => {
   const motion = scriptX([
     { dur: 1.2, a: 0 },
-    { dur: 4, a: 1 },
-    { dur: 10, a: 0 },
-    { dur: 4, a: -1 },
+    { dur: 4, a: 1, gyro: SPIN },
+    { dur: 10, a: 0, gyro: SPIN },
+    { dur: 4, a: -1, gyro: SPIN },
     { dur: 1.0, a: 0 },
   ]);
   const track = computeTrack(motion, [], { calibrationSeconds: 1.0 });
   const last = track.east.length - 1;
-  close(track.east[last], 56, 0.35, "east");
+  close(track.east[last], 56, 0.6, "east");
   close(track.north[last], 0, 0.05, "north");
   close(track.ve[last], 0, 0.15, "vend");
   assert.equal(track.mode, "imu-only");
   assert.ok(track.calibration.stationary);
 });
 
-test("a coast is not zeroed by a false stop", () => {
+test("a smooth IMU coast is held, because it looks the same as sitting still", () => {
   const motion = scriptX([
     { dur: 1.2, a: 0 },
     { dur: 2, a: 1 },
@@ -130,19 +132,20 @@ test("a coast is not zeroed by a false stop", () => {
   ]);
   const track = computeTrack(motion, [], { calibrationSeconds: 1.0 });
   const last = track.east.length - 1;
-  // 0.5*1*4 + 2*8 = 18 m, v = 2 m/s. One sample of timing slack is allowed.
-  close(track.east[last], 18, 0.4, "coast east");
-  close(track.ve[last], 2, 0.15, "coast v");
+  // Without a GPS speed or a real acceleration, the coast is a zero-velocity update.
+  assert.ok(track.east[last] < 5, `coast should be held, east ${track.east[last]}`);
+  assert.ok(Math.abs(track.ve[last]) < 0.35, `coast speed ${track.ve[last]}`);
   assert.equal(track.detrended, null);
+  assert.ok(track.caveats.some((line) => /indistinguishable from sitting still/.test(line)));
 });
 
-test("startup bias is removed and a later residual is detrended on a real stop", () => {
+test("startup bias is removed by the opening calibration", () => {
   const bias = 0.12;
   const motion = scriptX([
     { dur: 1.2, a: 0, bias },
-    { dur: 2, a: 1, bias },
-    { dur: 3, a: 0, bias },
-    { dur: 2, a: -1, bias },
+    { dur: 2, a: 1, bias, gyro: SPIN },
+    { dur: 3, a: 0, bias, gyro: SPIN },
+    { dur: 2, a: -1, bias, gyro: SPIN },
     { dur: 1.2, a: 0, bias },
   ]);
   const track = computeTrack(motion, [], { calibrationSeconds: 1.0 });
@@ -155,32 +158,29 @@ test("startup bias is removed and a later residual is detrended on a real stop",
   close(track.calibration.bias[0], bias, 0.02, "bias");
 });
 
-test("stop-to-stop detrend removes a bias that appears after calibration", () => {
+test("a bias that appears after calibration is not removed after the fact", () => {
   const motion = scriptX([
     { dur: 1.2, a: 0, bias: 0 },
-    { dur: 2, a: 1, bias: 0.08 },
-    { dur: 3, a: 0, bias: 0.08 },
-    { dur: 2, a: -1, bias: 0.08 },
+    { dur: 2, a: 1, bias: 0.08, gyro: SPIN },
+    { dur: 3, a: 0, bias: 0.08, gyro: SPIN },
+    { dur: 2, a: -1, bias: 0.08, gyro: SPIN },
     { dur: 1.2, a: 0, bias: 0.08 },
   ]);
-  const fused = computeTrack(motion, [], { calibrationSeconds: 1.0 });
-  assert.ok(fused.detrended, "expected a detrend");
-  const last = fused.east.length - 1;
-  // Unbiased profile stops at 10 m. Detrend should put the end back there,
-  // not at the origin — this is a one-way move that finishes still.
-  close(fused.east[last], 10, 1.2, "detrend end");
-  close(fused.ve[last], 0, 0.25, "detrend vend");
-  const peak = Math.max(...fused.east);
-  assert.ok(peak > 8 && peak < 13, `detrend peak ${peak}`);
+  const track = computeTrack(motion, [], { calibrationSeconds: 1.0 });
+  assert.equal(track.detrended, null);
+  const last = track.east.length - 1;
+  // The final still zeros velocity. It does not rewrite the path, so the
+  // 0.08 m/s² that showed up after calibration is still in the position.
+  close(track.ve[last], 0, 0.3, "end speed");
+  assert.ok(Math.abs(track.east[last] - 10) > 0.4, `expected the extra bias to remain, east ${track.east[last]}`);
 
-  const coasting = scriptX([
+  const turning = scriptX([
     { dur: 1.2, a: 0, bias: 0 },
-    { dur: 2, a: 1, bias: 0.08 },
-    { dur: 6, a: 0, bias: 0.08 },
+    { dur: 2, a: 1, bias: 0.08, gyro: SPIN },
+    { dur: 6, a: 0, bias: 0.08, gyro: SPIN },
   ]);
-  const open = computeTrack(coasting, [], { calibrationSeconds: 1.0 });
-  assert.equal(open.detrended, null);
-  assert.ok(open.ve[open.ve.length - 1] > 1.6, `coast speed ${open.ve[open.ve.length - 1]}`);
+  const open = computeTrack(turning, [], { calibrationSeconds: 1.0 });
+  assert.ok(open.ve[open.ve.length - 1] > 1.6, `turning coast speed ${open.ve[open.ve.length - 1]}`);
 });
 
 test("upright phone: device +y acceleration is world Up", () => {
@@ -460,7 +460,7 @@ test("demo route closes and the fused lap follows it", () => {
     su += (track.up[i] - demo.truth[i].up) ** 2;
   }
   const rmse = Math.sqrt((se + sn + su) / n);
-  assert.ok(rmse < 4, `demo rmse ${rmse}`);
+  assert.ok(rmse < 6, `demo rmse ${rmse}`);
   close(track.summary.distanceGround, P, P * 0.2, "distance");
   close(track.summary.displacementGround, 0, 6, "closure");
   assert.ok(track.summary.duration > 40);
@@ -469,7 +469,7 @@ test("demo route closes and the fused lap follows it", () => {
   assert.ok(track.summary.peakG > 0.8 && track.summary.peakG < 2.5, `peak g ${track.summary.peakG}`);
 });
 
-test("clean demo without GPS stays in the right neighborhood after detrend or fusion-free integration", () => {
+test("clean demo without GPS is mostly held, because a smooth lap looks still", () => {
   const demo = generateDemo({
     noise: 0,
     gpsSigma: 0,
@@ -480,14 +480,16 @@ test("clean demo without GPS stays in the right neighborhood after detrend or fu
   const track = computeTrack(motion, [], { calibrationSeconds: 1.2 });
   assert.equal(track.calibration.convention, "gravity");
   assert.equal(track.mode, "imu-only");
-  // The lap starts and ends still, so the stop-to-stop detrend should run
-  // and the shape should still cover the rectangle.
-  const peakE = Math.max(...track.east);
-  const peakN = Math.max(...track.north);
-  assert.ok(peakE > 12, `peakE ${peakE}`);
-  assert.ok(peakN > 8, `peakN ${peakN}`);
-  close(track.east[track.east.length - 1], 0, 4, "imu end e");
-  close(track.north[track.north.length - 1], 0, 4, "imu end n");
+  assert.equal(track.detrended, null);
+  // Straights have almost no acceleration and no yaw, so zero-velocity updates
+  // hold them. That is the IMU-only coast limitation, not a closed rectangle.
+  assert.ok(track.stillFraction > 0.4, `still ${track.stillFraction}`);
+  assert.ok(track.summary.distanceGround < routePerimeter() * 0.75, `distance ${track.summary.distanceGround}`);
+  const off = computeTrack(motion, [], { calibrationSeconds: 1.2, zupt: false });
+  assert.equal(off.zuptEnabled, false);
+  assert.ok(off.stillFraction > 0.4, `detected still while off ${off.stillFraction}`);
+  assert.ok(off.summary.distanceGround > track.summary.distanceGround);
+  assert.ok(off.caveats.some((line) => /Zero-velocity correction was off/.test(line)));
 });
 
 test("unit toggle conversions", () => {

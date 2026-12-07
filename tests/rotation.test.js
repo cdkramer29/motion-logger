@@ -143,7 +143,9 @@ test("rotation study", () => {
         let beta = 0;
         if (t >= tFlip1) beta = 180;
         else if (t > tFlip0) beta = (180 * (t - tFlip0)) / (tFlip1 - tFlip0);
-        return { alpha: 0, beta, gamma: 0 };
+        // Keep yawing after the push so the coast is not a zero-velocity update.
+        const yaw = t > tPushEnd ? 40 * (t - tPushEnd) : 0;
+        return { alpha: yaw, beta, gamma: 0 };
       },
       worldAccel(t) {
         return [0, t >= tPush && t < tPushEnd ? 1 : 0, 0];
@@ -258,13 +260,13 @@ test("rotation study", () => {
     assert.ok(session.restarts >= 1, `expected a calibration restart, got ${session.restarts}`);
   }
 
-  // A coast while slowly turning must not be treated as a stop.
+  // A coast while turning faster than the stillness gyro gate must keep its speed.
   {
     const built = coastWhileTurning();
     const clean = run(built);
     assert.equal(clean.track.detrended, null);
     assert.ok(clean.track.vn.at(-1) > 1.2, `coast speed removed: ${clean.track.vn.at(-1)}`);
-    record("coast plus slow yaw is not a false stop", clean, null, clean.finalPos < 0.4);
+    record("coast plus yaw above the stillness gate is not frozen", clean, null, clean.finalPos < 0.4);
   }
 
   console.log("ROTATION " + JSON.stringify(rows, null, 2));
@@ -363,6 +365,8 @@ function swayingWalk(opts = {}) {
     worldAccel(t) {
       const u = t - t0;
       if (u >= 0 && u < acc) return [0, 1, 0];
+      // Zero-mean steps so a coast is not classified as sitting still.
+      if (u >= acc && u < acc + coast) return [0, 0.8 * Math.sin(2 * Math.PI * 2 * t), 0];
       if (u >= acc + coast && u < acc + coast + brake) return [0, -1, 0];
       return [0, 0, 0];
     },
@@ -383,7 +387,7 @@ function coastWhileTurning() {
     tEnd: t0 + 2 + 5,
     attitude(t) {
       const u = Math.max(0, t - (t0 + 2));
-      return { alpha: 12 * u, beta: 0, gamma: 0 };
+      return { alpha: 32 * u, beta: 0, gamma: 0 };
     },
     worldAccel(t) {
       const u = t - t0;

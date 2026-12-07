@@ -53,7 +53,11 @@
       <label class="choice toggle" id="calibrate-row">
         <input type="checkbox" id="calibrate-toggle"> Calibrate at start
       </label>
+      <label class="choice toggle" id="zupt-row">
+        <input type="checkbox" id="zupt-toggle" checked> Zero-velocity correction
+      </label>
       <p id="settings-help" class="muted">Hold still after Start so the accelerometer bias can be removed. GPS only skips this, because it does not use the accelerometer.</p>
+      <p id="zupt-help" class="muted">While the phone is still, hold velocity at zero and follow a slow accelerometer bias. On by default. A smooth coast with no GPS looks the same as sitting still, so it is held too.</p>
     </section>
 
     <section id="view-home">
@@ -68,7 +72,7 @@
       </details>
       <details class="details">
         <summary>Accuracy</summary>
-        <p>After Start there is a short pause so the tap itself is not recorded, then about a second and a half of calibration. Set the phone down and hold still. If you move, calibration starts over (a few times) and then logs anyway. Hold still again before Stop when you are indoors. Double-integrated acceleration drifts: a leftover bias of 0.02 m/s² is about 10 m of error after 30 seconds. Phone GPS is often only good to several meters, so motion smaller than that is mostly the IMU and is not survey-grade. The screen has to stay on — iOS suspends this page in the background.</p>
+        <p>After Start there is a short pause so the tap itself is not recorded, then about a second and a half of calibration. Set the phone down and hold still. If you move, calibration starts over (a few times) and then logs anyway. While logging, a still phone gets a zero-velocity update so a drifting bias does not walk the track across the room. There is no extra hold-still step after Stop. Double-integrated acceleration still drifts while you are actually moving: a leftover bias of 0.02 m/s² is about 10 m of error after 30 seconds. Phone GPS is often only good to several meters, so motion smaller than that is mostly the IMU and is not survey-grade. The screen has to stay on — iOS suspends this page in the background.</p>
       </details>
     </section>
 
@@ -105,6 +109,7 @@
       <p id="result-when" class="muted when"></p>
       <p id="result-mode" class="chip">Fused</p>
       <p id="result-settings" class="muted when"></p>
+      <p id="result-still" class="muted when" hidden></p>
       <div id="stats" class="grid"></div>
       <p id="result-origin" class="muted origin"></p>
       <ul id="caveats" class="caveats"></ul>
