@@ -73,6 +73,7 @@ This is not a survey instrument.
 
 - A leftover accelerometer bias of 0.02 m/s², which is a small error for a phone, integrates to about 0.6 m/s of velocity and about 10 m of position in 30 seconds. One degree of attitude error leaks about 0.17 m/s² of gravity into the “linear” acceleration.
 - Indoors or in a city canyon, phone GPS is often 5–30 m, and altitude is worse. The fused path should not be read more finely than that.
+- Turning the phone does not by itself create translation. With the gravity-removed acceleration channel, a stationary yaw, pitch, roll, face-down flip, or a turn while walking integrates to the real path (numerical error is a couple of centimetres without sensor noise). What does hurt is a wrong attitude while the phone is also accelerating: a 1° tilt bias moves the end of a 16 m walk by about 0.3 m, and 5° of heading error by about 1.4 m. Swaying during the walk does not amplify that. A fast flip during the opening calibration is rejected as "not still", but the iOS sign is still recovered from each sample's gravity alignment rather than from the average direction, which would cancel.
 - Magnetometer heading swings near metal and inside a car. The East/North frame rotates with it.
 - The filter’s σ is the model’s variance. It is not a tested position error.
 - There is no barometer fusion and no step detector. Vertical motion is the weakest channel.

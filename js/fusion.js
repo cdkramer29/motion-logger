@@ -297,26 +297,30 @@ export function kinematicDevice(sample, R, convention, g = G0, frameSign = 1) {
  * logger uses live, and the check calibrate() uses on the recorded window.
  */
 function measureStill(samples, g) {
-  const raws = [];
   const lins = [];
   const gyros = [];
-  const ups = [];
   let oriCount = 0;
+  // Per-sample dots, not dot(mean(raw), mean(up)). A phone that turns or flips
+  // while otherwise still keeps raw aligned with that sample's Up, but the
+  // averaged vectors cancel and the sign check used to fail.
+  let alignSum = 0;
+  let alignN = 0;
   for (const s of samples) {
     const R = orientationOf(s);
     if (s.ori) oriCount++;
-    ups.push(mulMatVec(transpose(R), [0, 0, 1]));
-    if (s.raw) raws.push(s.raw);
+    if (s.raw) {
+      const up = mulMatVec(transpose(R), [0, 0, 1]);
+      alignSum += dot(s.raw, up);
+      alignN++;
+    }
     if (s.lin) lins.push(s.lin);
     if (s.gyro) gyros.push(norm(s.gyro));
   }
-  const upMean = mean(ups.length ? ups : [[0, 0, 1]]);
   let convention = "gravity";
   let guessed = true;
   let signKnown = false;
-  if (raws.length) {
-    const rawMean = mean(raws);
-    const alignment = dot(rawMean, upMean);
+  if (alignN) {
+    const alignment = alignSum / alignN;
     if (alignment <= -3) {
       convention = "gravity";
       guessed = false;
