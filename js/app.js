@@ -70,6 +70,7 @@ function fusionOptions(settings) {
   const calibrate = s.calibrate && s.sensorMode !== "gps";
   return {
     sensorMode: s.sensorMode,
+    zupt: s.zupt,
     calibrationSkipped: !calibrate && s.sensorMode !== "gps",
     ...(calibrate ? {} : { calibrationSeconds: 0 }),
   };
@@ -726,6 +727,18 @@ function renderResults() {
   chip.textContent = track.sensorMode === "gps" ? "GPS only" : track.sensorMode === "motion" ? "Motion only" : modeLabel(track.mode);
   chip.className = track.sensorMode === "gps" || track.mode === "gps-weak" ? "chip weak" : track.mode === "fused" ? "chip" : "chip imu";
   $("result-settings").textContent = describeSettings(session.settings);
+  const still = $("result-still");
+  if (track.sensorMode === "gps") {
+    still.hidden = true;
+  } else if (track.zuptEnabled === false) {
+    still.hidden = false;
+    const pct = Math.round((track.stillFraction || 0) * 100);
+    still.textContent = `Zero-velocity correction was off. The phone looked still for ${pct}% of the recording, and that was not applied.`;
+  } else {
+    still.hidden = false;
+    const pct = Math.round((track.stillFraction || 0) * 100);
+    still.textContent = `Detected still for ${pct}% of the recording.`;
+  }
   $("acc-heading").textContent = track.sensorMode === "gps" ? "Acceleration (from GPS)" : "Acceleration";
 
   const sigma = finite(track.horizontalSigma) ? fmtDist(track.horizontalSigma) : "—";
@@ -916,13 +929,19 @@ function syncSettingsForm() {
   for (const input of document.querySelectorAll('input[name="sensor-mode"]')) {
     input.checked = input.value === settings.sensorMode;
   }
-  $("calibrate-toggle").checked = settings.sensorMode === "gps" ? false : settings.calibrate;
-  $("calibrate-toggle").disabled = settings.sensorMode === "gps";
-  $("settings-help").textContent = settings.sensorMode === "gps"
+  const gpsOnly = settings.sensorMode === "gps";
+  $("calibrate-toggle").checked = gpsOnly ? false : settings.calibrate;
+  $("calibrate-toggle").disabled = gpsOnly;
+  $("zupt-toggle").checked = gpsOnly ? false : settings.zupt;
+  $("zupt-toggle").disabled = gpsOnly;
+  $("settings-help").textContent = gpsOnly
     ? "GPS only does not use the accelerometer, so there is no still calibration. Acceleration on the results screen is the change in GPS velocity."
     : settings.calibrate
       ? "After Start the app discards about a second so the tap is not recorded, then holds still for 1.5 s to estimate accelerometer bias."
       : "Logging starts immediately with zero accelerometer bias. The results will say calibration was off.";
+  $("zupt-help").textContent = gpsOnly
+    ? "Zero-velocity correction does not apply to GPS-only recordings."
+    : "While the phone is still, hold velocity at zero and follow a slow accelerometer bias. On by default. A smooth coast with no GPS looks the same as sitting still, so it is held too.";
 }
 
 function readSettingsForm() {
@@ -930,7 +949,8 @@ function readSettingsForm() {
   const prev = loadSettings();
   const sensorMode = picked ? picked.value : "fused";
   const calibrate = sensorMode === "gps" ? prev.calibrate : $("calibrate-toggle").checked;
-  return saveSettings({ sensorMode, calibrate });
+  const zupt = sensorMode === "gps" ? prev.zupt : $("zupt-toggle").checked;
+  return saveSettings({ sensorMode, calibrate, zupt });
 }
 
 $("open-settings").addEventListener("click", () => {
@@ -948,6 +968,10 @@ for (const input of document.querySelectorAll('input[name="sensor-mode"]')) {
   });
 }
 $("calibrate-toggle").addEventListener("change", () => {
+  readSettingsForm();
+  syncSettingsForm();
+});
+$("zupt-toggle").addEventListener("change", () => {
   readSettingsForm();
   syncSettingsForm();
 });

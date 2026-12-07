@@ -127,7 +127,7 @@ test("GPS-only mode walks north and labels differentiated acceleration", () => {
   assert.ok(track.caveats.some((line) => /not the accelerometer/.test(line)));
 });
 
-test("motion-only mode ignores GPS and can still detrend a stop", () => {
+test("motion-only mode ignores GPS on a stop-to-stop move", () => {
   const motion = [];
   const dt = 0.02;
   let t = 0;
